@@ -2,7 +2,7 @@
 
 Reusable corporate AI platform behind the Banking Contract Explainer and Process Navigator. It will provide RAG, ingestion, models, a generic agent runtime, tools and MCP, memory, guardrails, evals, and FinOps to its consumers.
 
-Today it is a bare FastAPI application with no endpoints of its own.
+Today it is a FastAPI application with a single health endpoint.
 
 ## Prerequisites
 
@@ -28,6 +28,18 @@ uv run uvicorn api.main:app --reload --port 8001
 ```
 
 Open the interactive docs at <http://127.0.0.1:8001/docs>. The OpenAPI document is at <http://127.0.0.1:8001/openapi.json>.
+
+To check that the API is alive, with the server running:
+
+```bash
+curl -s http://127.0.0.1:8001/health
+```
+
+It prints:
+
+```json
+{"status":"ok"}
+```
 
 ## Checks
 

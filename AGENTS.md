@@ -14,6 +14,7 @@ Owned artifacts: the platform API and its workers, and the platform OpenAPI docu
 corporate-ai-platform/
   .cursor/specs/      Specs for this repository
   src/api/            FastAPI application (`api.main:app`)
+    health.py         `GET /health` router and `HealthResponse`
   pyproject.toml      Project metadata, dependencies, Ruff and Pyright settings
   uv.lock             Locked dependencies, committed
   .python-version     Python 3.12
@@ -31,12 +32,14 @@ Run from the repository root. Requires Python 3.12 and `uv`.
 | Run | `uv run uvicorn api.main:app --reload --port 8001` |
 | Lint | `uv run ruff check .` and `uv run ruff format --check .` |
 | Type check | `uv run pyright` |
+| Health check (server running) | `curl -s http://127.0.0.1:8001/health` |
 
-With the server running, the docs are at `http://127.0.0.1:8001/docs`. There are no automated tests yet; Pytest arrives in roadmap increment 01.05.
+The health check prints `{"status":"ok"}`. With the server running, the docs are at `http://127.0.0.1:8001/docs`. There are no automated tests yet; Pytest arrives in roadmap increment 01.05.
 
 ## Contracts
 
-- Owns the platform OpenAPI, served at `/openapi.json`. Title `Corporate AI Platform`, version `0.1.0`, no paths yet.
+- Owns the platform OpenAPI, served at `/openapi.json`. Title `Corporate AI Platform`, version `0.1.0`.
+- `GET /health`: no authentication, returns `200` with `{"status":"ok"}` (schema `HealthResponse`). It reports only that the process is alive and exposes no configuration, version, or host details.
 - `corporate-ai-sdk` checks compatibility against this document. Change it only in a backward-compatible way or under a new API version.
 
 ## Repository rules
