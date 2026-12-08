@@ -1,0 +1,31 @@
+# Environment and secrets
+.env
+.env.*
+
+# Virtual environments
+.venv/
+venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Tool caches
+.ruff_cache/
+.pyright/
+.pytest_cache/
+.mypy_cache/
+
+# Build output
+build/
+dist/
+*.egg-info/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
+.idea/
+*.swp
