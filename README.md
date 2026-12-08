@@ -89,6 +89,7 @@ If the server is stopped, the requests show a connection error and the tests do 
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
+uv run pytest
 ```
 
-All three should finish without errors. There are no automated tests yet.
+All four should finish without errors. `uv run pytest` runs the automated tests in `tests/`. It needs no running server or network, and it fails with the name of each broken test.

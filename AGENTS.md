@@ -20,7 +20,10 @@ corporate-ai-platform/
     environments/     `Local` environment (`baseUrl`)
     get-health.yml    `Get health` request and its tests
     retrieve*.yml     `Retrieve` (501) and four invalid retrieve requests (422), with tests
-  pyproject.toml      Project metadata, dependencies, Ruff and Pyright settings
+  tests/              Pytest suite
+    conftest.py       `client` fixture: in-memory `TestClient` over `api.main:app`
+    unit/             API tests that need no server, network, or adapter
+  pyproject.toml      Project metadata, dependencies, Ruff, Pytest, and Pyright settings
   uv.lock             Locked dependencies, committed
   .python-version     Python 3.12
 ```
@@ -37,10 +40,11 @@ Run from the repository root. Requires Python 3.12 and `uv`.
 | Run | `uv run uvicorn api.main:app --reload --port 8001` |
 | Lint | `uv run ruff check .` and `uv run ruff format --check .` |
 | Type check | `uv run pyright` |
+| Test | `uv run pytest` |
 | Health check (server running) | `curl -s http://127.0.0.1:8001/health` |
 | Retrieve check (server running) | `curl -s -X POST http://127.0.0.1:8001/v1/rag/retrieve -H 'Content-Type: application/json' -d '{"knowledge_base":"credit-contracts","query":"How do I prepay my loan?"}'` |
 
-The health check prints `{"status":"ok"}`. The retrieve check prints `{"detail":"Retrieval is not implemented yet."}` with status `501`. With the server running, the docs are at `http://127.0.0.1:8001/docs`. There are no automated tests yet; Pytest arrives in roadmap increment 01.05.
+The health check prints `{"status":"ok"}`. The retrieve check prints `{"detail":"Retrieval is not implemented yet."}` with status `501`. With the server running, the docs are at `http://127.0.0.1:8001/docs`. The test command needs no running server: tests call the app in memory and exit non-zero on any failure.
 
 ### Bruno collection
 
@@ -61,7 +65,9 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
 ## Repository rules
 
 - Python 3.12 only: `requires-python = ">=3.12,<3.13"`.
-- Pyright runs in `strict` mode over `src/`. Ruff targets `py312`.
+- Pyright runs in `strict` mode over `src/` and `tests/`. Ruff targets `py312`.
+- Every behavior change adds or updates a test under `tests/`. Tests assert the status and the exact body or error location, and use synthetic data only.
+- The test client needs `httpx2`, not `httpx`: Starlette builds `TestClient` on it, and with `httpx` Pyright strict cannot type the client.
 - Add dependencies with `uv add` (or `uv add --dev`) so `pyproject.toml` and `uv.lock` change together.
 - Uvicorn binds to `127.0.0.1`. Do not expose the API on the network locally.
 - Pyright is installed as `pyright[nodejs]`, which bundles Node, so type checking works offline.
@@ -77,4 +83,5 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
   00002-health-endpoint/spec.md     AI-00002, roadmap 01.02
   00003-bruno-collection/spec.md    AI-00003, roadmap 01.03
   00004-retrieve-request-validation/spec.md   AI-00004, roadmap 01.04
+  00005-pytest/spec.md              AI-00005, roadmap 01.05
 ```
