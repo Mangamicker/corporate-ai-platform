@@ -1,0 +1,31 @@
+info:
+  name: Retrieve with invalid knowledge base
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v1/rag/retrieve"
+  body:
+    type: json
+    data: |-
+      {
+        "knowledge_base": "Credit_Contracts",
+        "query": "How do I prepay my loan?"
+      }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("status is 422", function() {
+          expect(res.status).to.equal(422);
+        });
+
+        test("error names the knowledge_base field", function() {
+          const locations = res.body.detail.map((error) => error.loc.join("."));
+          expect(locations).to.deep.equal(["body.knowledge_base"]);
+        });
+
+settings:
+  encodeUrl: true

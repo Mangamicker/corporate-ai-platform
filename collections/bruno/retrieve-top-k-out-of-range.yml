@@ -1,0 +1,32 @@
+info:
+  name: Retrieve with top_k out of range
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v1/rag/retrieve"
+  body:
+    type: json
+    data: |-
+      {
+        "knowledge_base": "credit-contracts",
+        "query": "How do I prepay my loan?",
+        "top_k": 21
+      }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("status is 422", function() {
+          expect(res.status).to.equal(422);
+        });
+
+        test("error names the top_k field", function() {
+          const locations = res.body.detail.map((error) => error.loc.join("."));
+          expect(locations).to.deep.equal(["body.top_k"]);
+        });
+
+settings:
+  encodeUrl: true

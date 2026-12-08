@@ -1,0 +1,32 @@
+info:
+  name: Retrieve with unknown field
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v1/rag/retrieve"
+  body:
+    type: json
+    data: |-
+      {
+        "knowledge_base": "credit-contracts",
+        "query": "How do I prepay my loan?",
+        "topk": 3
+      }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("status is 422", function() {
+          expect(res.status).to.equal(422);
+        });
+
+        test("error rejects the misspelled topk field", function() {
+          const errors = res.body.detail.map((error) => [error.loc.join("."), error.type]);
+          expect(errors).to.deep.equal([["body.topk", "extra_forbidden"]]);
+        });
+
+settings:
+  encodeUrl: true

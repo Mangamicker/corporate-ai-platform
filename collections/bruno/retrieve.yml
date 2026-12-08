@@ -1,0 +1,31 @@
+info:
+  name: Retrieve
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v1/rag/retrieve"
+  body:
+    type: json
+    data: |-
+      {
+        "knowledge_base": "credit-contracts",
+        "query": "How do I prepay my loan?",
+        "top_k": 5
+      }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("status is 501", function() {
+          expect(res.status).to.equal(501);
+        });
+
+        test("body says not implemented", function() {
+          expect(res.body).to.deep.equal({ detail: "Retrieval is not implemented yet." });
+        });
+
+settings:
+  encodeUrl: true
