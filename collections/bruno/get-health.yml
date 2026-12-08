@@ -1,0 +1,23 @@
+info:
+  name: Get health
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/health"
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("status is 200", function() {
+          expect(res.status).to.equal(200);
+        });
+
+        test("body reports ok", function() {
+          expect(res.body).to.deep.equal({ status: "ok" });
+        });
+
+settings:
+  encodeUrl: true

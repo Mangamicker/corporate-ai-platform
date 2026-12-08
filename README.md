@@ -8,6 +8,7 @@ Today it is a FastAPI application with a single health endpoint.
 
 - Python 3.12
 - [uv](https://docs.astral.sh/uv/)
+- [Bruno](https://www.usebruno.com/) desktop app 4.x, free and offline, to run the request collection
 
 No cloud account, Node, or paid service is needed.
 
@@ -40,6 +41,16 @@ It prints:
 ```json
 {"status":"ok"}
 ```
+
+## Request collection
+
+`collections/bruno/` holds a Bruno collection with the platform's requests. With the server running:
+
+1. Open Bruno and open the collection folder `collections/bruno/`. It loads as `Corporate AI Platform`.
+2. Keep the `Local` environment selected. It points at `http://127.0.0.1:8001`.
+3. Send `Get health`. The response is `200` with `{"status":"ok"}`, and the Tests tab shows both tests passing.
+
+If the server is stopped, the request shows a connection error and the tests do not pass.
 
 ## Checks
 

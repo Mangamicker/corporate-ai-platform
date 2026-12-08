@@ -1,0 +1,9 @@
+opencollection: 1.0.0
+
+info:
+  name: Corporate AI Platform
+
+extensions:
+  bruno:
+    presets:
+      defaultEnvironment: Local

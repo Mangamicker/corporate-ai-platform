@@ -1,0 +1,5 @@
+name: Local
+variables:
+  - name: baseUrl
+    value: http://127.0.0.1:8001
+    description: Platform API running on this machine
