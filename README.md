@@ -1,5 +1,7 @@
 # Corporate AI Platform
 
+[![CI](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml)
+
 Reusable corporate AI platform behind the Banking Contract Explainer and Process Navigator. It will provide RAG, ingestion, models, a generic agent runtime, tools and MCP, memory, guardrails, evals, and FinOps to its consumers.
 
 Today it is a FastAPI application with a health endpoint and a document retrieval endpoint that validates requests but does not search yet.
@@ -165,3 +167,9 @@ uv run pytest
 ```
 
 All four should finish without errors. `uv run pytest` runs the automated tests in `tests/`. It needs no running server or network, and it fails with the name of each broken test.
+
+## Continuous integration
+
+GitHub Actions runs the same four checks, after installing from `uv.lock`, on every pull request into `main` and every push to `main`. If any check fails, the run fails and names the step; a failing test is named in its log.
+
+See the results in the pull request's Checks tab, next to each commit on `main`, in the [Actions tab](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml), or in the badge at the top of this README. If the four checks pass on your machine, they pass in CI.
