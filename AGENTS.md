@@ -25,6 +25,7 @@ corporate-ai-platform/
     unit/             API tests that need no server, network, or adapter
   infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user
   .dockerignore       Allowlist of the build context: `pyproject.toml`, `uv.lock`, `README.md`, `src/`
+  compose.yaml        Local services by profile; today only `platform-api` in `core`, with its health check
   pyproject.toml      Project metadata, dependencies, Ruff, Pytest, and Pyright settings
   uv.lock             Locked dependencies, committed
   .python-version     Python 3.12
@@ -50,7 +51,7 @@ The health check prints `{"status":"ok"}`. The retrieve check prints `{"detail":
 
 ### Container
 
-Requires Docker Engine in a Colima virtual machine, with the `docker` CLI and `docker-buildx` (Homebrew: `brew install colima docker docker-buildx`). Docker Desktop is not used. Ready when `docker version` shows a `Server` section and `docker buildx version` prints a version. Install steps are in the README.
+Requires Docker Engine in a Colima virtual machine, with the `docker` CLI and `docker-buildx` (Homebrew: `brew install colima docker docker-buildx docker-compose`, where `docker-compose` is needed only for Compose below). Docker Desktop is not used. Ready when `docker version` shows a `Server` section and `docker buildx version` prints a version. Install steps are in the README.
 
 | Purpose | Command |
 | --- | --- |
@@ -61,6 +62,19 @@ Requires Docker Engine in a Colima virtual machine, with the `docker` CLI and `d
 | Logs | `docker logs corporate-ai-platform` |
 
 With the container running, the health, retrieve, and Bruno checks above work unchanged. Stop the local `uv run uvicorn` server first: with Colima, a taken port 8001 does not make `docker run` fail, and requests keep reaching the local server. `docker logs` shows whether the container received them.
+
+### Compose
+
+Also requires the Docker Compose plugin (`brew install docker-compose`), found through the same `cliPluginsExtraDirs` key. Ready when `docker compose version` prints a version. Pass `--profile core` on every command.
+
+| Purpose | Command |
+| --- | --- |
+| Start | `docker compose --profile core up -d --wait` |
+| Status | `docker compose --profile core ps` |
+| Logs | `docker compose --profile core logs -f platform-api` |
+| Stop | `docker compose --profile core down` |
+
+Start rebuilds the image from the current code (`pull_policy: build`) and returns only once the health check passes. It exits non-zero if the API turns unhealthy, about 30 seconds after a failing start. Status shows `Up ... (healthy)`. In the logs, `GET /health` lines from `127.0.0.1` are the health check, every 10 seconds; requests from the Mac come from the Docker network gateway, such as `172.18.0.1`. Port 8001 is shared with the local run and the plain container, so run only one of the three.
 
 ### Bruno collection
 
@@ -89,6 +103,8 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
 - In the container, Uvicorn listens on `0.0.0.0` so the host can reach it, and `docker run` publishes the port on `127.0.0.1` only. Never publish it as `-p 8001:8001`, which opens it to the network.
 - The image runs as UID `10001`, never root, and holds only `/app/.venv`. A new file reaches the build only by adding it to the `.dockerignore` allowlist; never allow `.env*`, `.git/`, `.venv/`, or `tests/`.
 - The `uv` image tag in the Dockerfile matches the local `uv` version. Update both together.
+- Every local service goes in `compose.yaml` under a profile from section 5 of `BANKING_AI_PLATFORM_SPEC_v2.md` (core, rag, memory, messaging, ai-local, observability, mcp, full), and publishes its ports on `127.0.0.1` only. Add a profile with its first service, never empty. No `environment`, `env_file`, or secret value is written in `compose.yaml`.
+- Health checks live in `compose.yaml`, not in the Dockerfile. The image has no `curl`, so checks call the endpoint with Python's `urllib`.
 - Pyright is installed as `pyright[nodejs]`, which bundles Node, so type checking works offline.
 - Bruno collection files use OpenCollection YAML only; never mix in `.bru` files. Keep them valid against the OpenCollection v1.0.0 JSON schema.
 - No tokens, passwords, API keys, or cookies in collection files. Requests read addresses from environment variables, and private values use Bruno secret variables, which the app stores outside the files.
@@ -104,4 +120,5 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
   00004-retrieve-request-validation/spec.md   AI-00004, roadmap 01.04
   00005-pytest/spec.md              AI-00005, roadmap 01.05
   00006-dockerfile/spec.md          AI-00006, roadmap 01.06
+  00007-compose-core-profile/spec.md   AI-00007, roadmap 01.07
 ```

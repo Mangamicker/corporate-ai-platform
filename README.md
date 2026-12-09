@@ -15,16 +15,16 @@ No cloud account, Node, or paid service is needed.
 
 ### Docker Engine with Colima
 
-Check first. You are ready when `docker version` shows both a `Client` and a `Server` section, and `docker buildx version` prints a version. Otherwise:
+Check first. You are ready when `docker version` shows both a `Client` and a `Server` section, and `docker buildx version` and `docker compose version` each print a version. Otherwise:
 
 1. If `brew --version` fails, install Homebrew with the command on [brew.sh](https://brew.sh/). It asks for your Mac admin password. Then run the "Next steps" it prints to add `brew` to your PATH.
-2. Install Colima, the Docker CLI, and the BuildKit builder:
+2. Install Colima, the Docker CLI, the BuildKit builder, and Docker Compose:
 
    ```bash
-   brew install colima docker docker-buildx
+   brew install colima docker docker-buildx docker-compose
    ```
 
-3. Let Docker find the builder. In `~/.docker/config.json`, create it if missing, add this key and keep any others:
+3. Let Docker find the builder and Compose. In `~/.docker/config.json`, create it if missing, add this key and keep any others:
 
    ```json
    "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]
@@ -36,7 +36,7 @@ Check first. You are ready when `docker version` shows both a `Client` and a `Se
    colima start
    ```
 
-5. Run the two checks above again.
+5. Run the three checks above again.
 
 Colima keeps using memory while it runs. Stop it with `colima stop` when you are done, and run `colima start` before the next session.
 
@@ -123,6 +123,26 @@ curl -s http://127.0.0.1:8001/health
 Stop the container with `Ctrl+C`, or `docker stop corporate-ai-platform` from another terminal.
 
 Stop the local `uv run uvicorn` server before running the container. With Colima, `docker run` does not fail when port 8001 is taken, and your requests keep reaching the local server. `docker logs corporate-ai-platform` shows each request the container received.
+
+## Run with Compose
+
+`compose.yaml` groups the local services into profiles. Today the `core` profile holds only the platform API. With Colima started, from the repository root:
+
+```bash
+docker compose --profile core up -d --wait
+```
+
+This rebuilds the image from your current code, starts the API in the background on <http://127.0.0.1:8001>, and returns once its health check passes. If the API does not become healthy, the command fails and says the container is unhealthy.
+
+| Purpose | Command |
+| --- | --- |
+| Status | `docker compose --profile core ps` |
+| Logs | `docker compose --profile core logs -f platform-api` |
+| Stop | `docker compose --profile core down` |
+
+Status shows `Up ... (healthy)` while the API answers. The checks and the request collection in this README work unchanged. In the logs, the `GET /health` line from `127.0.0.1` every 10 seconds is the health check itself.
+
+The core profile uses port 8001, like the local run and the plain container, so run only one of the three at a time.
 
 ## Request collection
 

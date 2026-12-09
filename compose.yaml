@@ -1,0 +1,24 @@
+name: corporate-ai-platform
+
+services:
+  platform-api:
+    profiles: [core]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile
+    image: corporate-ai-platform:local
+    pull_policy: build
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      # The slim image has no curl; urlopen raises on a refused connection or an error status.
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
