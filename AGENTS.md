@@ -23,6 +23,8 @@ corporate-ai-platform/
   tests/              Pytest suite
     conftest.py       `client` fixture: in-memory `TestClient` over `api.main:app`
     unit/             API tests that need no server, network, or adapter
+  infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user
+  .dockerignore       Allowlist of the build context: `pyproject.toml`, `uv.lock`, `README.md`, `src/`
   pyproject.toml      Project metadata, dependencies, Ruff, Pytest, and Pyright settings
   uv.lock             Locked dependencies, committed
   .python-version     Python 3.12
@@ -45,6 +47,20 @@ Run from the repository root. Requires Python 3.12 and `uv`.
 | Retrieve check (server running) | `curl -s -X POST http://127.0.0.1:8001/v1/rag/retrieve -H 'Content-Type: application/json' -d '{"knowledge_base":"credit-contracts","query":"How do I prepay my loan?"}'` |
 
 The health check prints `{"status":"ok"}`. The retrieve check prints `{"detail":"Retrieval is not implemented yet."}` with status `501`. With the server running, the docs are at `http://127.0.0.1:8001/docs`. The test command needs no running server: tests call the app in memory and exit non-zero on any failure.
+
+### Container
+
+Requires Docker Engine in a Colima virtual machine, with the `docker` CLI and `docker-buildx` (Homebrew: `brew install colima docker docker-buildx`). Docker Desktop is not used. Ready when `docker version` shows a `Server` section and `docker buildx version` prints a version. Install steps are in the README.
+
+| Purpose | Command |
+| --- | --- |
+| Start the engine | `colima start` (stop it with `colima stop`) |
+| Build | `docker build -f infrastructure/docker/Dockerfile -t corporate-ai-platform:local .` |
+| Run | `docker run --rm --name corporate-ai-platform -p 127.0.0.1:8001:8001 corporate-ai-platform:local` |
+| Stop | `Ctrl+C`, or `docker stop corporate-ai-platform` |
+| Logs | `docker logs corporate-ai-platform` |
+
+With the container running, the health, retrieve, and Bruno checks above work unchanged. Stop the local `uv run uvicorn` server first: with Colima, a taken port 8001 does not make `docker run` fail, and requests keep reaching the local server. `docker logs` shows whether the container received them.
 
 ### Bruno collection
 
@@ -70,6 +86,9 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
 - The test client needs `httpx2`, not `httpx`: Starlette builds `TestClient` on it, and with `httpx` Pyright strict cannot type the client.
 - Add dependencies with `uv add` (or `uv add --dev`) so `pyproject.toml` and `uv.lock` change together.
 - Uvicorn binds to `127.0.0.1`. Do not expose the API on the network locally.
+- In the container, Uvicorn listens on `0.0.0.0` so the host can reach it, and `docker run` publishes the port on `127.0.0.1` only. Never publish it as `-p 8001:8001`, which opens it to the network.
+- The image runs as UID `10001`, never root, and holds only `/app/.venv`. A new file reaches the build only by adding it to the `.dockerignore` allowlist; never allow `.env*`, `.git/`, `.venv/`, or `tests/`.
+- The `uv` image tag in the Dockerfile matches the local `uv` version. Update both together.
 - Pyright is installed as `pyright[nodejs]`, which bundles Node, so type checking works offline.
 - Bruno collection files use OpenCollection YAML only; never mix in `.bru` files. Keep them valid against the OpenCollection v1.0.0 JSON schema.
 - No tokens, passwords, API keys, or cookies in collection files. Requests read addresses from environment variables, and private values use Bruno secret variables, which the app stores outside the files.
@@ -84,4 +103,5 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
   00003-bruno-collection/spec.md    AI-00003, roadmap 01.03
   00004-retrieve-request-validation/spec.md   AI-00004, roadmap 01.04
   00005-pytest/spec.md              AI-00005, roadmap 01.05
+  00006-dockerfile/spec.md          AI-00006, roadmap 01.06
 ```

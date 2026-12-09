@@ -9,8 +9,36 @@ Today it is a FastAPI application with a health endpoint and a document retrieva
 - Python 3.12
 - [uv](https://docs.astral.sh/uv/)
 - [Bruno](https://www.usebruno.com/) desktop app 4.x, free and offline, to run the request collection
+- To run in a container: Docker Engine inside [Colima](https://github.com/abiosoft/colima), a Linux virtual machine for the Mac. Both are free and open source. Docker Desktop is not needed
 
 No cloud account, Node, or paid service is needed.
+
+### Docker Engine with Colima
+
+Check first. You are ready when `docker version` shows both a `Client` and a `Server` section, and `docker buildx version` prints a version. Otherwise:
+
+1. If `brew --version` fails, install Homebrew with the command on [brew.sh](https://brew.sh/). It asks for your Mac admin password. Then run the "Next steps" it prints to add `brew` to your PATH.
+2. Install Colima, the Docker CLI, and the BuildKit builder:
+
+   ```bash
+   brew install colima docker docker-buildx
+   ```
+
+3. Let Docker find the builder. In `~/.docker/config.json`, create it if missing, add this key and keep any others:
+
+   ```json
+   "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]
+   ```
+
+4. Start the virtual machine. The first start downloads it and takes about a minute:
+
+   ```bash
+   colima start
+   ```
+
+5. Run the two checks above again.
+
+Colima keeps using memory while it runs. Stop it with `colima stop` when you are done, and run `colima start` before the next session.
 
 ## Setup
 
@@ -71,6 +99,30 @@ curl -s -w '\n%{http_code}\n' -X POST http://127.0.0.1:8001/v1/rag/retrieve \
 ```
 
 The full rules are in the interactive docs.
+
+## Run in a container
+
+With Colima started, build the image from the repository root:
+
+```bash
+docker build -f infrastructure/docker/Dockerfile -t corporate-ai-platform:local .
+```
+
+The image installs exactly the versions in `uv.lock`, without the test and lint tools, and runs the API as a regular user, not root. Then run it:
+
+```bash
+docker run --rm --name corporate-ai-platform -p 127.0.0.1:8001:8001 corporate-ai-platform:local
+```
+
+The API answers on <http://127.0.0.1:8001>, only from this Mac. The health, retrieve, and collection checks in this README work unchanged, for example:
+
+```bash
+curl -s http://127.0.0.1:8001/health
+```
+
+Stop the container with `Ctrl+C`, or `docker stop corporate-ai-platform` from another terminal.
+
+Stop the local `uv run uvicorn` server before running the container. With Colima, `docker run` does not fail when port 8001 is taken, and your requests keep reaching the local server. `docker logs corporate-ai-platform` shows each request the container received.
 
 ## Request collection
 
