@@ -79,11 +79,24 @@ Start rebuilds the image from the current code (`pull_policy: build`) and return
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` (workflow `CI`, job `checks`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`. Its steps are Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the run and the later ones are skipped. Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`.
+`.github/workflows/ci.yml` (workflow `CI`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`, with two jobs in parallel:
+
+- `checks`: Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the job and the later ones are skipped.
+- `container`: Checkout, Start core profile (`docker compose --profile core up -d --wait`), Run Bruno collection (the command in the Bruno section), Show container logs (only when a step failed), and Stop core profile (always). It uses the runner's own Docker Engine and Compose with the same `compose.yaml` and Dockerfile.
+
+Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`.
 
 ### Bruno collection
 
-Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08). With the server running:
+From the command line, with the core profile running, run Bruno CLI `4.4.0` in a Node container, so no Node install is needed:
+
+```bash
+docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env Local
+```
+
+It prints each request and test, ends with `6 (6 Passed)` and `12/12`, and exits non-zero if any test fails. `--network host` joins the network where the core profile publishes `127.0.0.1:8001`: the Colima virtual machine on the Mac, the runner in CI. So the `Local` environment works unchanged in both. The first run downloads the Node image and the CLI and can take a few minutes. CI runs this exact command; change both together, and keep the CLI version pinned.
+
+In the Bruno desktop app (4.x), with the server running:
 
 1. In Bruno, open the collection folder `collections/bruno/`.
 2. Keep the `Local` environment selected. It is the collection default.
@@ -129,5 +142,5 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
   00006-dockerfile/spec.md          AI-00006, roadmap 01.06
   00007-compose-core-profile/spec.md   AI-00007, roadmap 01.07
   00008-ci-checks/spec.md           AI-00008, roadmap 01.08
-  00009-ci-container-checks/spec.md   AI-00009, roadmap 01.08 (approved, not implemented yet)
+  00009-ci-container-checks/spec.md   AI-00009, roadmap 01.08
 ```

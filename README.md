@@ -157,6 +157,16 @@ The core profile uses port 8001, like the local run and the plain container, so 
 
 If the server is stopped, the requests show a connection error and the tests do not pass.
 
+### Run the collection from the command line
+
+With the core profile running (see "Run with Compose"), from the repository root:
+
+```bash
+docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env Local
+```
+
+This runs the Bruno command-line tool inside a Node container, so you do not need Node on your Mac. It sends every request in the collection, prints each test, and ends with a summary such as `6 (6 Passed)` and `12/12`. The first run downloads the Node image and the tool, which can take a few minutes.
+
 ## Checks
 
 ```bash
@@ -170,6 +180,11 @@ All four should finish without errors. `uv run pytest` runs the automated tests 
 
 ## Continuous integration
 
-GitHub Actions runs the same four checks, after installing from `uv.lock`, on every pull request into `main` and every push to `main`. If any check fails, the run fails and names the step; a failing test is named in its log.
+GitHub Actions runs two jobs on every pull request into `main` and every push to `main`:
 
-See the results in the pull request's Checks tab, next to each commit on `main`, in the [Actions tab](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml), or in the badge at the top of this README. If the four checks pass on your machine, they pass in CI.
+- `checks` runs the same four checks, after installing from `uv.lock`.
+- `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above. If something fails, it prints the container logs. It always stops the profile at the end.
+
+If any step fails, the run fails and names the step; a failing test or request is named in its log.
+
+See the results in the pull request's Checks tab, next to each commit on `main`, in the [Actions tab](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml), or in the badge at the top of this README. If the four checks and the collection pass on your machine, they pass in CI.
