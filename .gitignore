@@ -16,6 +16,15 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
+# Terraform working files, state, plans, and variable values
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+crash*.log
+
 # Build output
 build/
 dist/

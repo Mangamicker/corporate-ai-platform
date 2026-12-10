@@ -12,6 +12,7 @@ Today it is a FastAPI application with a health endpoint and a document retrieva
 - [uv](https://docs.astral.sh/uv/)
 - [Bruno](https://www.usebruno.com/) desktop app 4.x, free and offline, to run the request collection
 - To run in a container: Docker Engine inside [Colima](https://github.com/abiosoft/colima), a Linux virtual machine for the Mac. Both are free and open source. Docker Desktop is not needed
+- To check the infrastructure code: [Terraform](https://developer.hashicorp.com/terraform) 1.17 or later in 1.x, free for this use
 
 No cloud account, Node, or paid service is needed.
 
@@ -41,6 +42,15 @@ Check first. You are ready when `docker version` shows both a `Client` and a `Se
 5. Run the three checks above again.
 
 Colima keeps using memory while it runs. Stop it with `colima stop` when you are done, and run `colima start` before the next session.
+
+### Terraform
+
+Check first. You are ready when `terraform version` prints `Terraform v1.17` or a later 1.x. Otherwise, install it from HashiCorp's own Homebrew source, because Homebrew's main catalogue no longer carries it:
+
+```bash
+brew tap hashicorp/tap
+brew install hashicorp/tap/terraform
+```
 
 ## Setup
 
@@ -178,13 +188,26 @@ uv run pytest
 
 All four should finish without errors. `uv run pytest` runs the automated tests in `tests/`. It needs no running server or network, and it fails with the name of each broken test.
 
+## Terraform checks
+
+`infrastructure/terraform/` is the starting point for the platform's cloud infrastructure. Today it only pins the Terraform and AWS provider versions and declares the AWS region as an input; it creates nothing. Check it from the repository root:
+
+```bash
+terraform fmt -check -recursive -diff infrastructure/terraform
+terraform -chdir=infrastructure/terraform init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infrastructure/terraform validate
+```
+
+The format check prints each badly formatted file with the change it needs. Init downloads the AWS provider version recorded in `.terraform.lock.hcl` into an ignored `.terraform/` folder, with no remote state. Validate ends with `Success! The configuration is valid.`, or names the file and line of each error. None of the three needs an AWS account or credentials. Do not run `terraform plan` or `apply` yet.
+
 ## Continuous integration
 
-GitHub Actions runs two jobs on every pull request into `main` and every push to `main`:
+GitHub Actions runs three jobs on every pull request into `main` and every push to `main`:
 
 - `checks` runs the same four checks, after installing from `uv.lock`.
 - `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above. If something fails, it prints the container logs. It always stops the profile at the end.
+- `terraform` runs the three Terraform checks with Terraform 1.17.3.
 
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 
-See the results in the pull request's Checks tab, next to each commit on `main`, in the [Actions tab](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml), or in the badge at the top of this README. If the four checks and the collection pass on your machine, they pass in CI.
+See the results in the pull request's Checks tab, next to each commit on `main`, in the [Actions tab](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml), or in the badge at the top of this README. If the four checks, the collection, and the Terraform checks pass on your machine, they pass in CI.
