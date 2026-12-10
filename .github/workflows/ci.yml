@@ -39,3 +39,29 @@ jobs:
 
       - name: Test
         run: uv run pytest
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start core profile
+        run: docker compose --profile core up -d --wait
+
+      - name: Run Bruno collection
+        run: >-
+          docker run --rm --network host
+          -v "$PWD/collections/bruno:/collection" -w /collection
+          node:24-slim npx -y @usebruno/cli@4.4.0 run --env local
+
+      - name: Show container logs
+        if: failure()
+        run: docker compose --profile core logs platform-api
+
+      - name: Stop core profile
+        if: always()
+        run: docker compose --profile core down

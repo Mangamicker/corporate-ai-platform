@@ -23,8 +23,10 @@ The `CI` workflow gets a second job, `container`, that starts the core profile w
 - Bruno command, from the repository root, with the core profile running:
 
 ```bash
-docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env Local
+docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env local
 ```
+
+  `--env` takes the environment's file name, `environments/local.yml`, not its display name `Local`. The CI runner's file system is case-sensitive, so `--env Local` passes on the Mac and fails in CI with "Environment file not found".
 
   `--network host` puts the Bruno container on the network where the core profile's port is published on `127.0.0.1:8001`: the runner itself in CI, and the Colima virtual machine on the Mac. So `Local` (`http://127.0.0.1:8001`) works in both. It exits non-zero if any test fails.
 - Job `container` in `.github/workflows/ci.yml`, on `ubuntu-24.04`, `timeout-minutes: 15`, in parallel with `checks`, under the same `contents: read`:
