@@ -13,6 +13,7 @@ Owned artifacts: the platform API and its workers, and the platform OpenAPI docu
 ```text
 corporate-ai-platform/
   .cursor/specs/      Specs for this repository
+  .github/workflows/ci.yml   CI workflow: lint, format, type check, and tests on pull requests and pushes to `main`
   src/api/            FastAPI application (`api.main:app`)
     health.py         `GET /health` router and `HealthResponse`
     rag.py            `POST /v1/rag/retrieve` router, `RetrieveRequest`, `NotImplementedResponse`
@@ -76,6 +77,10 @@ Also requires the Docker Compose plugin (`brew install docker-compose`), found t
 
 Start rebuilds the image from the current code (`pull_policy: build`) and returns only once the health check passes. It exits non-zero if the API turns unhealthy, about 30 seconds after a failing start. Status shows `Up ... (healthy)`. In the logs, `GET /health` lines from `127.0.0.1` are the health check, every 10 seconds; requests from the Mac come from the Docker network gateway, such as `172.18.0.1`. Port 8001 is shared with the local run and the plain container, so run only one of the three.
 
+### Continuous integration
+
+`.github/workflows/ci.yml` (workflow `CI`, job `checks`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`. Its steps are Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the run and the later ones are skipped. Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`.
+
 ### Bruno collection
 
 Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08). With the server running:
@@ -102,7 +107,9 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
 - Uvicorn binds to `127.0.0.1`. Do not expose the API on the network locally.
 - In the container, Uvicorn listens on `0.0.0.0` so the host can reach it, and `docker run` publishes the port on `127.0.0.1` only. Never publish it as `-p 8001:8001`, which opens it to the network.
 - The image runs as UID `10001`, never root, and holds only `/app/.venv`. A new file reaches the build only by adding it to the `.dockerignore` allowlist; never allow `.env*`, `.git/`, `.venv/`, or `tests/`.
-- The `uv` image tag in the Dockerfile matches the local `uv` version. Update both together.
+- The `uv` version is the same in three places: local, the Dockerfile's `uv` image tag, and `version` in `ci.yml`'s Set up uv step. Update all three together.
+- CI steps run exactly the commands in the Commands table. When a command changes there, change `ci.yml` in the same commit.
+- CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, no secrets, and the `pull_request` trigger, never `pull_request_target`. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
 - Every local service goes in `compose.yaml` under a profile from section 5 of `BANKING_AI_PLATFORM_SPEC_v2.md` (core, rag, memory, messaging, ai-local, observability, mcp, full), and publishes its ports on `127.0.0.1` only. Add a profile with its first service, never empty. No `environment`, `env_file`, or secret value is written in `compose.yaml`.
 - Health checks live in `compose.yaml`, not in the Dockerfile. The image has no `curl`, so checks call the endpoint with Python's `urllib`.
 - Pyright is installed as `pyright[nodejs]`, which bundles Node, so type checking works offline.
@@ -121,4 +128,6 @@ Uses the Bruno desktop app (4.x); the Bruno CLI is not set up yet (roadmap 01.08
   00005-pytest/spec.md              AI-00005, roadmap 01.05
   00006-dockerfile/spec.md          AI-00006, roadmap 01.06
   00007-compose-core-profile/spec.md   AI-00007, roadmap 01.07
+  00008-ci-checks/spec.md           AI-00008, roadmap 01.08
+  00009-ci-container-checks/spec.md   AI-00009, roadmap 01.08 (approved, not implemented yet)
 ```
