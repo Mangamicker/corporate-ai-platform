@@ -162,7 +162,7 @@ If the server is stopped, the requests show a connection error and the tests do 
 With the core profile running (see "Run with Compose"), from the repository root:
 
 ```bash
-docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env Local
+docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env local
 ```
 
 This runs the Bruno command-line tool inside a Node container, so you do not need Node on your Mac. It sends every request in the collection, prints each test, and ends with a summary such as `6 (6 Passed)` and `12/12`. The first run downloads the Node image and the tool, which can take a few minutes.

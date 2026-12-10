@@ -84,17 +84,17 @@ Start rebuilds the image from the current code (`pull_policy: build`) and return
 - `checks`: Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the job and the later ones are skipped.
 - `container`: Checkout, Start core profile (`docker compose --profile core up -d --wait`), Run Bruno collection (the command in the Bruno section), Show container logs (only when a step failed), and Stop core profile (always). It uses the runner's own Docker Engine and Compose with the same `compose.yaml` and Dockerfile.
 
-Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`.
+Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`. Opening a pull request that changes `.github/workflows/` with `gh` needs the `workflow` token scope (`gh auth refresh -h github.com -s workflow`); without it GitHub answers with a generic server error instead of a permission message.
 
 ### Bruno collection
 
 From the command line, with the core profile running, run Bruno CLI `4.4.0` in a Node container, so no Node install is needed:
 
 ```bash
-docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env Local
+docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env local
 ```
 
-It prints each request and test, ends with `6 (6 Passed)` and `12/12`, and exits non-zero if any test fails. `--network host` joins the network where the core profile publishes `127.0.0.1:8001`: the Colima virtual machine on the Mac, the runner in CI. So the `Local` environment works unchanged in both. The first run downloads the Node image and the CLI and can take a few minutes. CI runs this exact command; change both together, and keep the CLI version pinned.
+It prints each request and test, ends with `6 (6 Passed)` and `12/12`, and exits non-zero if any test fails. `--network host` joins the network where the core profile publishes `127.0.0.1:8001`: the Colima virtual machine on the Mac, the runner in CI. So the `Local` environment works unchanged in both. `--env` takes the environment's file name, `local` for `environments/local.yml`, not its display name `Local`; the CI runner's file system is case-sensitive, so `--env Local` passes on the Mac and fails in CI. The first run downloads the Node image and the CLI and can take a few minutes. CI runs this exact command; change both together, and keep the CLI version pinned.
 
 In the Bruno desktop app (4.x), with the server running:
 

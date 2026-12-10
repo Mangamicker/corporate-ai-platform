@@ -56,7 +56,7 @@ jobs:
         run: >-
           docker run --rm --network host
           -v "$PWD/collections/bruno:/collection" -w /collection
-          node:24-slim npx -y @usebruno/cli@4.4.0 run --env Local
+          node:24-slim npx -y @usebruno/cli@4.4.0 run --env local
 
       - name: Show container logs
         if: failure()
