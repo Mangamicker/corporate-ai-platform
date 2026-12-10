@@ -7,9 +7,9 @@ router = APIRouter(tags=["health"])
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok"]
+    status: Literal["up"]
 
 
 @router.get("/health", response_model=HealthResponse)
 def get_health() -> HealthResponse:
-    return HealthResponse(status="ok")
+    return HealthResponse(status="up")
