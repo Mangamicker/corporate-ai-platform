@@ -13,7 +13,7 @@ Owned artifacts: the platform API and its workers, and the platform OpenAPI docu
 ```text
 corporate-ai-platform/
   .cursor/specs/      Specs for this repository
-  .github/workflows/ci.yml   CI workflow: lint, format, type check, and tests on pull requests and pushes to `main`
+  .github/workflows/ci.yml   CI workflow: Python checks, container and collection, Terraform checks, on pull requests and pushes to `main`
   src/api/            FastAPI application (`api.main:app`)
     health.py         `GET /health` router and `HealthResponse`
     rag.py            `POST /v1/rag/retrieve` router, `RetrieveRequest`, `NotImplementedResponse`
@@ -25,6 +25,11 @@ corporate-ai-platform/
     conftest.py       `client` fixture: in-memory `TestClient` over `api.main:app`
     unit/             API tests that need no server, network, or adapter
   infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user
+  infrastructure/terraform/   Root module, no resources yet
+    versions.tf       Terraform `~> 1.17` and AWS provider `~> 6.75`
+    providers.tf      `aws` provider, region from `var.aws_region`
+    variables.tf      `aws_region` input, no default
+    .terraform.lock.hcl   Exact AWS provider build and hashes (`darwin_arm64`, `linux_amd64`), committed
   .dockerignore       Allowlist of the build context: `pyproject.toml`, `uv.lock`, `README.md`, `src/`
   compose.yaml        Local services by profile; today only `platform-api` in `core`, with its health check
   pyproject.toml      Project metadata, dependencies, Ruff, Pytest, and Pyright settings
@@ -49,6 +54,19 @@ Run from the repository root. Requires Python 3.12 and `uv`.
 | Retrieve check (server running) | `curl -s -X POST http://127.0.0.1:8001/v1/rag/retrieve -H 'Content-Type: application/json' -d '{"knowledge_base":"credit-contracts","query":"How do I prepay my loan?"}'` |
 
 The health check prints `{"status":"ok"}`. The retrieve check prints `{"detail":"Retrieval is not implemented yet."}` with status `501`. With the server running, the docs are at `http://127.0.0.1:8001/docs`. The test command needs no running server: tests call the app in memory and exit non-zero on any failure.
+
+### Terraform
+
+Requires Terraform `1.17` or a later 1.x (`brew tap hashicorp/tap && brew install hashicorp/tap/terraform`; Homebrew's core catalogue has no `terraform` formula). Ready when `terraform version` prints it.
+
+| Purpose | Command |
+| --- | --- |
+| Terraform format | `terraform fmt -check -recursive -diff infrastructure/terraform` |
+| Terraform init | `terraform -chdir=infrastructure/terraform init -backend=false -input=false -lockfile=readonly` |
+| Terraform validate | `terraform -chdir=infrastructure/terraform validate` |
+| Refresh the lock file (after a provider change) | `terraform -chdir=infrastructure/terraform providers lock -platform=darwin_arm64 -platform=linux_amd64` |
+
+None needs AWS credentials: init uses no backend, and validate does not configure the provider. Format prints each unformatted file with its diff and exits non-zero. Init fails if `.terraform.lock.hcl` does not match `versions.tf`. Validate prints `Success! The configuration is valid.` or each error with its file and line.
 
 ### Container
 
@@ -79,10 +97,11 @@ Start rebuilds the image from the current code (`pull_policy: build`) and return
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` (workflow `CI`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`, with two jobs in parallel:
+`.github/workflows/ci.yml` (workflow `CI`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`, with three jobs in parallel:
 
 - `checks`: Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the job and the later ones are skipped.
 - `container`: Checkout, Start core profile (`docker compose --profile core up -d --wait`), Run Bruno collection (the command in the Bruno section), Show container logs (only when a step failed), and Stop core profile (always). It uses the runner's own Docker Engine and Compose with the same `compose.yaml` and Dockerfile.
+- `terraform`: Checkout, Set up Terraform (`1.17.3`, wrapper off), Format, Init, and Validate, running the Terraform commands above.
 
 Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`. Opening a pull request that changes `.github/workflows/` with `gh` needs the `workflow` token scope (`gh auth refresh -h github.com -s workflow`); without it GitHub answers with a generic server error instead of a permission message.
 
@@ -124,6 +143,9 @@ In the Bruno desktop app (4.x), with the server running:
 - CI steps run exactly the commands in the Commands table. When a command changes there, change `ci.yml` in the same commit.
 - CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, no secrets, and the `pull_request` trigger, never `pull_request_target`. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
 - Every local service goes in `compose.yaml` under a profile from section 5 of `BANKING_AI_PLATFORM_SPEC_v2.md` (core, rag, memory, messaging, ai-local, observability, mcp, full), and publishes its ports on `127.0.0.1` only. Add a profile with its first service, never empty. No `environment`, `env_file`, or secret value is written in `compose.yaml`.
+- Terraform runs no `plan` or `apply` yet, has no backend, and creates no resource; those start with the GitHub OIDC role (roadmap 01.10), after cost approval. Never commit `.terraform/`, state, plans, or `.tfvars` files.
+- `.terraform.lock.hcl` is committed. Change provider versions only in `versions.tf`, then refresh the lock file for both platforms and commit both together.
+- CI installs Terraform `1.17.3` exactly; `required_version` is `~> 1.17` so a newer local Homebrew 1.x works. Raise both together.
 - Health checks live in `compose.yaml`, not in the Dockerfile. The image has no `curl`, so checks call the endpoint with Python's `urllib`.
 - Pyright is installed as `pyright[nodejs]`, which bundles Node, so type checking works offline.
 - Bruno collection files use OpenCollection YAML only; never mix in `.bru` files. Keep them valid against the OpenCollection v1.0.0 JSON schema.
@@ -143,4 +165,5 @@ In the Bruno desktop app (4.x), with the server running:
   00007-compose-core-profile/spec.md   AI-00007, roadmap 01.07
   00008-ci-checks/spec.md           AI-00008, roadmap 01.08
   00009-ci-container-checks/spec.md   AI-00009, roadmap 01.08
+  00010-terraform-validation/spec.md   AI-00010, roadmap 01.09
 ```
