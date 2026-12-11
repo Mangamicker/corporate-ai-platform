@@ -25,7 +25,9 @@ corporate-ai-platform/
     conftest.py       `client` fixture: in-memory `TestClient` over `api.main:app`
     unit/             API tests that need no server, network, or adapter
   infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user
-  infrastructure/terraform/   Platform root module, no resources yet
+  infrastructure/terraform/   Platform root module
+    github_oidc.tf    GitHub OIDC provider and role `corporate-ai-platform-github-actions`: trusted only for pushes to `main`, no policies
+    outputs.tf        `github_actions_role_arn`, copied into the `AWS_ROLE_ARN` repository secret
     versions.tf       Terraform `~> 1.17` and AWS provider `~> 6.75`
     providers.tf      `aws` provider, region from `var.aws_region`
     variables.tf      `aws_region` input, default `us-east-2`
@@ -88,6 +90,18 @@ Plan and apply need AWS CLI `2.32` or later (`brew install awscli`; an AWS CLI 1
 
 Both plans print `No changes.` today. A second run while the state is locked fails with `Error acquiring the state lock`. A Terraform process that is killed, not cancelled, leaves its `.tflock` behind: confirm that no run is active, then use `terraform force-unlock <ID>`. The agent's shell stops background processes when a command ends, so never leave an apply waiting in the background. The restore steps, with `aws s3api list-object-versions` and `copy-object`, are in the README under "Terraform state".
 
+### Pipeline sign-in to AWS
+
+The `CI` workflow signs in to AWS through GitHub OIDC, never with access keys. The role `corporate-ai-platform-github-actions` trusts only tokens whose `aud` is `sts.amazonaws.com` and whose `sub` is `repo:Mangamicker@102830288/corporate-ai-platform@1488714497:ref:refs/heads/main`, the immutable format GitHub uses for repositories created after 2026-07-15. Pull requests, other branches, tags, and environments get a different `sub`, and AWS refuses them. The role has no policies: it can only call `sts:GetCallerIdentity`.
+
+| Purpose | Command |
+| --- | --- |
+| Current subject prefix | `gh api repos/Mangamicker/corporate-ai-platform/actions/oidc/customization/sub` |
+| Store the role ARN after an apply | `terraform -chdir=infrastructure/terraform output -raw github_actions_role_arn \| gh secret set AWS_ROLE_ARN` |
+| Inspect the role | `aws iam get-role --role-name corporate-ai-platform-github-actions`, `aws iam list-attached-role-policies --role-name corporate-ai-platform-github-actions` |
+
+`AWS_ROLE_ARN` is a repository secret only so that GitHub masks the account ID in public logs; it is not a credential. Pipe it as above so the ARN is never printed. If AWS answers `Not authorized to perform sts:AssumeRoleWithWebIdentity` on `main`, compare the subject prefix with `github_oidc.tf`.
+
 ### Container
 
 Requires Docker Engine in a Colima virtual machine, with the `docker` CLI and `docker-buildx` (Homebrew: `brew install colima docker docker-buildx docker-compose`, where `docker-compose` is needed only for Compose below). Docker Desktop is not used. Ready when `docker version` shows a `Server` section and `docker buildx version` prints a version. Install steps are in the README.
@@ -117,11 +131,12 @@ Start rebuilds the image from the current code (`pull_policy: build`) and return
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` (workflow `CI`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`, with three jobs in parallel:
+`.github/workflows/ci.yml` (workflow `CI`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`, with four jobs in parallel:
 
 - `checks`: Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the job and the later ones are skipped.
 - `container`: Checkout, Start core profile (`docker compose --profile core up -d --wait`), Run Bruno collection (the command in the Bruno section), Show container logs (only when a step failed), and Stop core profile (always). It uses the runner's own Docker Engine and Compose with the same `compose.yaml` and Dockerfile.
 - `terraform`: Checkout, Set up Terraform (`1.17.3`, wrapper off), Format, Init, Validate, Init state store, and Validate state store, running the offline Terraform commands above. It never signs in to AWS.
+- `aws-identity`: only on pushes to `main`, skipped on pull requests. Sign in to AWS (`aws-actions/configure-aws-credentials`, role from the `AWS_ROLE_ARN` secret, `us-east-2`, 15-minute session, account ID masked), Show role (prints `corporate-ai-platform-github-actions`), and Check role has no other access (fails if `aws s3api list-buckets` succeeds). The first increment that grants the role a permission replaces that last step.
 
 Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`. Opening a pull request that changes `.github/workflows/` with `gh` needs the `workflow` token scope (`gh auth refresh -h github.com -s workflow`); without it GitHub answers with a generic server error instead of a permission message. `gh pr close --delete-branch` also deletes the local branch and switches to `main`, so take anything you need from the branch before closing.
 
@@ -161,7 +176,7 @@ In the Bruno desktop app (4.x), with the server running:
 - The image runs as UID `10001`, never root, and holds only `/app/.venv`. A new file reaches the build only by adding it to the `.dockerignore` allowlist; never allow `.env*`, `.git/`, `.venv/`, or `tests/`.
 - The `uv` version is the same in three places: local, the Dockerfile's `uv` image tag, and `version` in `ci.yml`'s Set up uv step. Update all three together.
 - CI steps run exactly the commands in the Commands table. When a command changes there, change `ci.yml` in the same commit.
-- CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, no secrets, and the `pull_request` trigger, never `pull_request_target`. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
+- CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, and the `pull_request` trigger, never `pull_request_target`. Only `aws-identity` gets `id-token: write` and reads a secret, `AWS_ROLE_ARN`, and it runs only on pushes to `main`. No other job reads secrets, and no AWS access key is ever stored. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
 - Every local service goes in `compose.yaml` under a profile from section 5 of `BANKING_AI_PLATFORM_SPEC_v2.md` (core, rag, memory, messaging, ai-local, observability, mcp, full), and publishes its ports on `127.0.0.1` only. Add a profile with its first service, never empty. No `environment`, `env_file`, or secret value is written in `compose.yaml`.
 - Terraform `plan` and `apply` run only from the Mac with short-lived credentials from `aws login`, never in CI and never with access keys. No new resource is created without cost approval. Never commit `.terraform/`, state, plans, or `.tfvars` files.
 - The bucket name and account ID never go into Git: the bucket is passed at init with `-backend-config`, built from the signed-in account. Never set `profile` in a `provider` or `backend` block; choose it with `AWS_PROFILE`.
@@ -190,4 +205,5 @@ In the Bruno desktop app (4.x), with the server running:
   00009-ci-container-checks/spec.md   AI-00009, roadmap 01.08
   00010-terraform-validation/spec.md   AI-00010, roadmap 01.09
   00011-terraform-remote-state/spec.md   AI-00011, roadmap 01.10
+  00012-github-oidc-role/spec.md    AI-00012, roadmap 01.10
 ```

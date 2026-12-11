@@ -95,3 +95,30 @@ jobs:
 
       - name: Validate state store
         run: terraform -chdir=infrastructure/terraform/state-store validate
+
+  aws-identity:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-2
+          role-duration-seconds: 900
+          role-session-name: github-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Show role
+        run: aws sts get-caller-identity --query Arn --output text | cut -d/ -f2
+
+      - name: Check role has no other access
+        run: |
+          if aws s3api list-buckets > /dev/null 2>&1; then
+            echo "The role can list buckets, but it must have no permissions yet."
+            exit 1
+          fi
+          echo "Listing buckets is denied, as expected."

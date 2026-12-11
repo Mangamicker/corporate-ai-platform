@@ -213,7 +213,7 @@ All four should finish without errors. `uv run pytest` runs the automated tests 
 
 The infrastructure code has two parts, each with its own provider lock file:
 
-- `infrastructure/terraform/`: the platform's cloud infrastructure, in `us-east-2`, the only region the project's AWS account allows. It has no resources yet.
+- `infrastructure/terraform/`: the platform's cloud infrastructure, in `us-east-2`, the only region the project's AWS account allows. Today it holds only the role the pipeline uses to sign in to AWS (see "Pipeline sign-in to AWS").
 - `infrastructure/terraform/state-store/`: the S3 bucket that holds the Terraform state of both parts (see "Terraform state").
 
 Check both from the repository root:
@@ -256,13 +256,27 @@ aws s3api copy-object --bucket "$BUCKET" --key platform/terraform.tfstate \
 
 The copy becomes the latest version, and the replaced one stays in the history. Run a plan afterwards to see how the restored state compares with AWS.
 
+## Pipeline sign-in to AWS
+
+The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role has no permissions yet: it can only confirm who it is. Later steps, such as publishing the image, add exactly what they need.
+
+The provider and the role are defined in `infrastructure/terraform/github_oidc.tf` and applied from your Mac, as in "Terraform state". GitHub needs the role's ARN, which contains the account ID, so it is kept as the repository secret `AWS_ROLE_ARN` instead of in Git. GitHub masks secrets in its public logs. After an apply that creates or renames the role, store it without printing it:
+
+```bash
+terraform -chdir=infrastructure/terraform output -raw github_actions_role_arn | gh secret set AWS_ROLE_ARN
+gh secret list
+```
+
+To check a run, open the `aws-identity` job of the latest push to `main` in the Actions tab. "Show role" prints `corporate-ai-platform-github-actions`, and "Check role has no other access" confirms that the role cannot list buckets. The account ID appears only as `***`.
+
 ## Continuous integration
 
-GitHub Actions runs three jobs on every pull request into `main` and every push to `main`:
+GitHub Actions runs four jobs on every push to `main`. Pull requests into `main` run the first three:
 
 - `checks` runs the same four checks, after installing from `uv.lock`.
 - `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above. If something fails, it prints the container logs. It always stops the profile at the end.
 - `terraform` runs the Terraform checks for both parts with Terraform 1.17.3. It never signs in to AWS.
+- `aws-identity`, only on pushes to `main`, signs in to AWS with the role above and checks that it has no other access (see "Pipeline sign-in to AWS").
 
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 
