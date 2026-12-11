@@ -281,3 +281,10 @@ GitHub Actions runs four jobs on every push to `main`. Pull requests into `main`
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 
 See the results in the pull request's Checks tab, next to each commit on `main`, in the [Actions tab](https://github.com/Mangamicker/corporate-ai-platform/actions/workflows/ci.yml), or in the badge at the top of this README. If the four checks, the collection, and the Terraform checks pass on your machine, they pass in CI.
+
+## Architecture decisions
+
+Decisions that later steps build on are recorded in `docs/adr/`:
+
+- [0001: Platform API compute, streaming, and authentication](docs/adr/0001-platform-compute-and-networking.md): how the API runs in AWS and how requests reach it: Lambda with the Lambda Web Adapter, an API Gateway REST API with IAM authentication and streaming, and no VPC, with its costs and limits.
+- [Options compared](docs/adr/comparison.md): every compute, entry point, network, streaming, and authentication option analyzed, by cost, request duration, and authentication.

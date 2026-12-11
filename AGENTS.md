@@ -37,6 +37,9 @@ corporate-ai-platform/
       main.tf         Bucket `corporate-ai-platform-tfstate-<account ID>`: versioned, AES256, public access blocked, HTTPS only, `prevent_destroy`
       backend.tf      S3 backend in its own bucket, key `state-store/terraform.tfstate`
       versions.tf, providers.tf, variables.tf, outputs.tf   Same pins and region as the platform; output `bucket`
+  docs/adr/           Architecture decision records
+    0001-platform-compute-and-networking.md   Accepted stack: Lambda with LWA, REST API with `AWS_IAM` and streaming, no VPC; costs, limits, out of scope (AI-00013)
+    comparison.md     Every compute, entry point, network, streaming, and authentication option analyzed, with costs
   .dockerignore       Allowlist of the build context: `pyproject.toml`, `uv.lock`, `README.md`, `src/`
   compose.yaml        Local services by profile; today only `platform-api` in `core`, with its health check
   pyproject.toml      Project metadata, dependencies, Ruff, Pytest, and Pyright settings
@@ -180,6 +183,7 @@ In the Bruno desktop app (4.x), with the server running:
 - Every local service goes in `compose.yaml` under a profile from section 5 of `BANKING_AI_PLATFORM_SPEC_v2.md` (core, rag, memory, messaging, ai-local, observability, mcp, full), and publishes its ports on `127.0.0.1` only. Add a profile with its first service, never empty. No `environment`, `env_file`, or secret value is written in `compose.yaml`.
 - Terraform `plan` and `apply` run only from the Mac with short-lived credentials from `aws login`, never in CI and never with access keys. No new resource is created without cost approval. Never commit `.terraform/`, state, plans, or `.tfvars` files.
 - The bucket name and account ID never go into Git: the bucket is passed at init with `-backend-config`, built from the signed-in account. Never set `profile` in a `provider` or `backend` block; choose it with `AWS_PROFILE`.
+- The API runs in AWS as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: Lambda container image with LWA, API Gateway REST API with `AWS_IAM` and streaming, no VPC, and a ceiling of $10 a month. A different compute, entry point, or network, or a cost above the ceiling, needs a new ADR first.
 - The state bucket is persistent. Never remove its `prevent_destroy`, and never let a cleanup of temporary resources delete it.
 - The region `us-east-2` is written in four places: both `backend.tf` files and both `aws_region` defaults. Change them together. The AWS account is a project from AWS's new sign-up experience: AWS fixed its home region to `us-east-2` and denies regional resources anywhere else, so never move resources to another region.
 - `.terraform.lock.hcl` is committed in both root modules. Change provider versions only in `versions.tf`, keep the two root modules on the same pins, then refresh both lock files for both platforms and commit them together.
@@ -206,4 +210,5 @@ In the Bruno desktop app (4.x), with the server running:
   00010-terraform-validation/spec.md   AI-00010, roadmap 01.09
   00011-terraform-remote-state/spec.md   AI-00011, roadmap 01.10
   00012-github-oidc-role/spec.md    AI-00012, roadmap 01.10
+  00013-compute-cost-comparison/spec.md   AI-00013, roadmap 01.11
 ```
