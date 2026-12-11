@@ -25,11 +25,16 @@ corporate-ai-platform/
     conftest.py       `client` fixture: in-memory `TestClient` over `api.main:app`
     unit/             API tests that need no server, network, or adapter
   infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user
-  infrastructure/terraform/   Root module, no resources yet
+  infrastructure/terraform/   Platform root module, no resources yet
     versions.tf       Terraform `~> 1.17` and AWS provider `~> 6.75`
     providers.tf      `aws` provider, region from `var.aws_region`
-    variables.tf      `aws_region` input, no default
+    variables.tf      `aws_region` input, default `us-east-2`
+    backend.tf        S3 backend, key `platform/terraform.tfstate`, native lock; bucket given at init
     .terraform.lock.hcl   Exact AWS provider build and hashes (`darwin_arm64`, `linux_amd64`), committed
+    state-store/      Root module for the state bucket, with its own lock file
+      main.tf         Bucket `corporate-ai-platform-tfstate-<account ID>`: versioned, AES256, public access blocked, HTTPS only, `prevent_destroy`
+      backend.tf      S3 backend in its own bucket, key `state-store/terraform.tfstate`
+      versions.tf, providers.tf, variables.tf, outputs.tf   Same pins and region as the platform; output `bucket`
   .dockerignore       Allowlist of the build context: `pyproject.toml`, `uv.lock`, `README.md`, `src/`
   compose.yaml        Local services by profile; today only `platform-api` in `core`, with its health check
   pyproject.toml      Project metadata, dependencies, Ruff, Pytest, and Pyright settings
@@ -64,9 +69,24 @@ Requires Terraform `1.17` or a later 1.x (`brew tap hashicorp/tap && brew instal
 | Terraform format | `terraform fmt -check -recursive -diff infrastructure/terraform` |
 | Terraform init | `terraform -chdir=infrastructure/terraform init -backend=false -input=false -lockfile=readonly` |
 | Terraform validate | `terraform -chdir=infrastructure/terraform validate` |
-| Refresh the lock file (after a provider change) | `terraform -chdir=infrastructure/terraform providers lock -platform=darwin_arm64 -platform=linux_amd64` |
+| Same for the state store | init and validate above with `-chdir=infrastructure/terraform/state-store` |
+| Refresh the lock file (after a provider change) | `terraform -chdir=infrastructure/terraform providers lock -platform=darwin_arm64 -platform=linux_amd64`, and the same in `state-store/` |
 
-None needs AWS credentials: init uses no backend, and validate does not configure the provider. Format prints each unformatted file with its diff and exits non-zero. Init fails if `.terraform.lock.hcl` does not match `versions.tf`. Validate prints `Success! The configuration is valid.` or each error with its file and line. Validate does not check the root module's `provider` blocks: an undeclared variable or an unknown argument there passes, and shows up only at the first `plan`. Review provider blocks by hand.
+None needs AWS credentials: init skips the backend, and validate does not configure the provider. One exception: in a working copy already initialized against the store, the offline init still contacts S3 and fails without a session. Validate keeps working offline. Sign in first, or delete that root module's `.terraform/` to get back to an offline-only copy like CI's. Format prints each unformatted file with its diff and exits non-zero. Init fails if `.terraform.lock.hcl` does not match `versions.tf`. Validate prints `Success! The configuration is valid.` or each error with its file and line. Validate does not check the root module's `provider` blocks: an undeclared variable or an unknown argument there passes, and shows up only at the first `plan`. Review provider blocks by hand. Validate does not check backend values either: a wrong key or region fails only at init against the store.
+
+### Terraform state and AWS sign-in
+
+Plan and apply need AWS CLI `2.32` or later (`brew install awscli`; an AWS CLI 1.x earlier in `PATH` must be removed). The account is a project from AWS's new sign-up experience: `aws login` signs in with the user's AWS Builder ID and returns a short-lived session for `AccountFullAccessRole`. There are no IAM users or access keys. The profile `aws-tech-learn`, region `us-east-2`, exists only on the Mac and is shared by every repository in the workspace. Run from the repository root:
+
+| Purpose | Command |
+| --- | --- |
+| Sign in | `aws login --profile aws-tech-learn`, then `export AWS_PROFILE=aws-tech-learn` |
+| Check the account | `aws sts get-caller-identity` |
+| Init against the store | `terraform -chdir=infrastructure/terraform init -input=false -lockfile=readonly -backend-config="bucket=corporate-ai-platform-tfstate-$(aws sts get-caller-identity --query Account --output text)"` |
+| Plan | `terraform -chdir=infrastructure/terraform plan` |
+| Same for the state store | init and plan above with `-chdir=infrastructure/terraform/state-store` |
+
+Both plans print `No changes.` today. A second run while the state is locked fails with `Error acquiring the state lock`. A Terraform process that is killed, not cancelled, leaves its `.tflock` behind: confirm that no run is active, then use `terraform force-unlock <ID>`. The agent's shell stops background processes when a command ends, so never leave an apply waiting in the background. The restore steps, with `aws s3api list-object-versions` and `copy-object`, are in the README under "Terraform state".
 
 ### Container
 
@@ -101,9 +121,9 @@ Start rebuilds the image from the current code (`pull_policy: build`) and return
 
 - `checks`: Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the job and the later ones are skipped.
 - `container`: Checkout, Start core profile (`docker compose --profile core up -d --wait`), Run Bruno collection (the command in the Bruno section), Show container logs (only when a step failed), and Stop core profile (always). It uses the runner's own Docker Engine and Compose with the same `compose.yaml` and Dockerfile.
-- `terraform`: Checkout, Set up Terraform (`1.17.3`, wrapper off), Format, Init, and Validate, running the Terraform commands above.
+- `terraform`: Checkout, Set up Terraform (`1.17.3`, wrapper off), Format, Init, Validate, Init state store, and Validate state store, running the offline Terraform commands above. It never signs in to AWS.
 
-Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`. Opening a pull request that changes `.github/workflows/` with `gh` needs the `workflow` token scope (`gh auth refresh -h github.com -s workflow`); without it GitHub answers with a generic server error instead of a permission message.
+Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`. Opening a pull request that changes `.github/workflows/` with `gh` needs the `workflow` token scope (`gh auth refresh -h github.com -s workflow`); without it GitHub answers with a generic server error instead of a permission message. `gh pr close --delete-branch` also deletes the local branch and switches to `main`, so take anything you need from the branch before closing.
 
 ### Bruno collection
 
@@ -143,8 +163,11 @@ In the Bruno desktop app (4.x), with the server running:
 - CI steps run exactly the commands in the Commands table. When a command changes there, change `ci.yml` in the same commit.
 - CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, no secrets, and the `pull_request` trigger, never `pull_request_target`. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
 - Every local service goes in `compose.yaml` under a profile from section 5 of `BANKING_AI_PLATFORM_SPEC_v2.md` (core, rag, memory, messaging, ai-local, observability, mcp, full), and publishes its ports on `127.0.0.1` only. Add a profile with its first service, never empty. No `environment`, `env_file`, or secret value is written in `compose.yaml`.
-- Terraform runs no `plan` or `apply` yet, has no backend, and creates no resource; those start with the GitHub OIDC role (roadmap 01.10), after cost approval. Never commit `.terraform/`, state, plans, or `.tfvars` files.
-- `.terraform.lock.hcl` is committed. Change provider versions only in `versions.tf`, then refresh the lock file for both platforms and commit both together.
+- Terraform `plan` and `apply` run only from the Mac with short-lived credentials from `aws login`, never in CI and never with access keys. No new resource is created without cost approval. Never commit `.terraform/`, state, plans, or `.tfvars` files.
+- The bucket name and account ID never go into Git: the bucket is passed at init with `-backend-config`, built from the signed-in account. Never set `profile` in a `provider` or `backend` block; choose it with `AWS_PROFILE`.
+- The state bucket is persistent. Never remove its `prevent_destroy`, and never let a cleanup of temporary resources delete it.
+- The region `us-east-2` is written in four places: both `backend.tf` files and both `aws_region` defaults. Change them together. The AWS account is a project from AWS's new sign-up experience: AWS fixed its home region to `us-east-2` and denies regional resources anywhere else, so never move resources to another region.
+- `.terraform.lock.hcl` is committed in both root modules. Change provider versions only in `versions.tf`, keep the two root modules on the same pins, then refresh both lock files for both platforms and commit them together.
 - CI installs Terraform `1.17.3` exactly; `required_version` is `~> 1.17` so a newer local Homebrew 1.x works. Raise both together.
 - Health checks live in `compose.yaml`, not in the Dockerfile. The image has no `curl`, so checks call the endpoint with Python's `urllib`.
 - Pyright is installed as `pyright[nodejs]`, which bundles Node, so type checking works offline.
@@ -166,4 +189,5 @@ In the Bruno desktop app (4.x), with the server running:
   00008-ci-checks/spec.md           AI-00008, roadmap 01.08
   00009-ci-container-checks/spec.md   AI-00009, roadmap 01.08
   00010-terraform-validation/spec.md   AI-00010, roadmap 01.09
+  00011-terraform-remote-state/spec.md   AI-00011, roadmap 01.10
 ```

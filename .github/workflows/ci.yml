@@ -89,3 +89,9 @@ jobs:
 
       - name: Validate
         run: terraform -chdir=infrastructure/terraform validate
+
+      - name: Init state store
+        run: terraform -chdir=infrastructure/terraform/state-store init -backend=false -input=false -lockfile=readonly
+
+      - name: Validate state store
+        run: terraform -chdir=infrastructure/terraform/state-store validate

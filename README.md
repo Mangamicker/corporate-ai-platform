@@ -13,8 +13,9 @@ Today it is a FastAPI application with a health endpoint and a document retrieva
 - [Bruno](https://www.usebruno.com/) desktop app 4.x, free and offline, to run the request collection
 - To run in a container: Docker Engine inside [Colima](https://github.com/abiosoft/colima), a Linux virtual machine for the Mac. Both are free and open source. Docker Desktop is not needed
 - To check the infrastructure code: [Terraform](https://developer.hashicorp.com/terraform) 1.17 or later in 1.x, free for this use
+- To plan or apply the infrastructure: [AWS CLI](https://aws.amazon.com/cli/) 2.32 or later, and access to the project's AWS account
 
-No cloud account, Node, or paid service is needed.
+Running, testing, and checking the code need no cloud account, Node, or paid service. Only Terraform plan and apply need AWS.
 
 ### Docker Engine with Colima
 
@@ -51,6 +52,26 @@ Check first. You are ready when `terraform version` prints `Terraform v1.17` or 
 brew tap hashicorp/tap
 brew install hashicorp/tap/terraform
 ```
+
+### AWS CLI and sign-in
+
+Needed only to plan or apply the infrastructure. You are ready when `aws --version` prints `aws-cli/2.32` or later. Otherwise:
+
+```bash
+brew install awscli
+```
+
+If `aws --version` still prints `aws-cli/1.x`, an older copy comes first in your `PATH`, often in `~/.local/bin`. Remove it, for example with `pip uninstall awscli`, and open a new terminal.
+
+You sign in with short-lived credentials, never with access keys. The project's AWS account was created with AWS's new sign-up experience, so you sign in with your AWS Builder ID and get the account's full-access role. Then:
+
+```bash
+aws login --profile aws-tech-learn
+export AWS_PROFILE=aws-tech-learn
+aws sts get-caller-identity
+```
+
+`aws login` opens the browser, where you sign in with your AWS Builder ID. The first time, it asks for a region: answer `us-east-2`, and accept if it offers to switch to the account's home region. Decline its offer to configure AWS skills or an MCP server for coding agents. The session refreshes itself for up to 12 hours, then asks you to sign in again. The last command prints the account and the role you are signed in as, `assumed-role/AccountFullAccessRole/...`. `aws-tech-learn` is a profile name on your Mac only, shared by every repository of this project.
 
 ## Setup
 
@@ -190,15 +211,50 @@ All four should finish without errors. `uv run pytest` runs the automated tests 
 
 ## Terraform checks
 
-`infrastructure/terraform/` is the starting point for the platform's cloud infrastructure. Today it only pins the Terraform and AWS provider versions and declares the AWS region as an input; it creates nothing. Check it from the repository root:
+The infrastructure code has two parts, each with its own provider lock file:
+
+- `infrastructure/terraform/`: the platform's cloud infrastructure, in `us-east-2`, the only region the project's AWS account allows. It has no resources yet.
+- `infrastructure/terraform/state-store/`: the S3 bucket that holds the Terraform state of both parts (see "Terraform state").
+
+Check both from the repository root:
 
 ```bash
 terraform fmt -check -recursive -diff infrastructure/terraform
 terraform -chdir=infrastructure/terraform init -backend=false -input=false -lockfile=readonly
 terraform -chdir=infrastructure/terraform validate
+terraform -chdir=infrastructure/terraform/state-store init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infrastructure/terraform/state-store validate
 ```
 
-The format check prints each badly formatted file with the change it needs. Init downloads the AWS provider version recorded in `.terraform.lock.hcl` into an ignored `.terraform/` folder, with no remote state. Validate ends with `Success! The configuration is valid.`, or names the file and line of each error. None of the three needs an AWS account or credentials. Do not run `terraform plan` or `apply` yet.
+The format check prints each badly formatted file with the change it needs. Init downloads the AWS provider version recorded in `.terraform.lock.hcl` into an ignored `.terraform/` folder, without connecting to the state bucket. Validate ends with `Success! The configuration is valid.`, or names the file and line of each error. None of these needs an AWS account or credentials, with one exception: once you have initialized a folder against the state bucket (see "Terraform state"), its offline init still contacts S3 and fails without a session. Sign in first, or delete that folder's `.terraform/` to go back to offline-only checks.
+
+## Terraform state
+
+Terraform records what it created in a state file. Both parts keep theirs in one private S3 bucket, `corporate-ai-platform-tfstate-<account ID>`: the platform under `platform/terraform.tfstate`, the bucket itself under `state-store/terraform.tfstate`. The bucket is encrypted, versioned, HTTPS only, and closed to the public, and Terraform refuses to delete it. The bucket name and account ID are never written in Git: init builds the name from the account you are signed in to, so a wrong profile fails at init instead of touching another account's state.
+
+Plan and apply run only from your Mac, never in CI. Sign in first (see "AWS CLI and sign-in"), then from the repository root:
+
+```bash
+terraform -chdir=infrastructure/terraform init -input=false -lockfile=readonly \
+  -backend-config="bucket=corporate-ai-platform-tfstate-$(aws sts get-caller-identity --query Account --output text)"
+terraform -chdir=infrastructure/terraform plan
+```
+
+For the bucket itself, run the same two commands with `-chdir=infrastructure/terraform/state-store`. Today both plans end with `No changes.`
+
+While a command changes the state, Terraform locks it with a `.tflock` file next to it in the bucket. A second plan or apply fails with `Error acquiring the state lock` and shows who holds the lock. If a crashed run leaves the lock behind, and you are sure nothing else is running, release it with `terraform force-unlock <lock ID>` from the same folder.
+
+To restore an earlier state, with no Terraform command running:
+
+```bash
+BUCKET=corporate-ai-platform-tfstate-$(aws sts get-caller-identity --query Account --output text)
+aws s3api list-object-versions --bucket "$BUCKET" --prefix platform/terraform.tfstate \
+  --query 'Versions[].[VersionId,LastModified,IsLatest]' --output table
+aws s3api copy-object --bucket "$BUCKET" --key platform/terraform.tfstate \
+  --copy-source "$BUCKET/platform/terraform.tfstate?versionId=<version ID>"
+```
+
+The copy becomes the latest version, and the replaced one stays in the history. Run a plan afterwards to see how the restored state compares with AWS.
 
 ## Continuous integration
 
@@ -206,7 +262,7 @@ GitHub Actions runs three jobs on every pull request into `main` and every push 
 
 - `checks` runs the same four checks, after installing from `uv.lock`.
 - `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above. If something fails, it prints the container logs. It always stops the profile at the end.
-- `terraform` runs the three Terraform checks with Terraform 1.17.3.
+- `terraform` runs the Terraform checks for both parts with Terraform 1.17.3. It never signs in to AWS.
 
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 
