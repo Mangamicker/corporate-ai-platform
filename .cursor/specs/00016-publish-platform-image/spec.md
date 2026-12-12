@@ -62,7 +62,7 @@ Apply from the Mac, then a throwaway pull request, then the commit, whose push p
 
 ## Business rules
 
-- One image per push to `main`, tagged with the full 40-character commit SHA. `publish` never builds. Re-running it for a published commit fails at the push, and the first image stays
+- One image per push to `main`, tagged with the full 40-character commit SHA. `publish` never builds. Re-running it for a published commit pushes the same digest under the same tag, which ECR accepts as a no-op, and the first image stays
 - Only digests listed in a run's summary, or in `describe-images` for a commit's tag, are deployable. If "Record published image" fails, the image was pushed but is not deployable; it expires like any other. Find out why first, for example a runner image that moved to the containerd image store
 - Keep 10 images: enough to roll back 10 pushes, and 10 times the current size stays under 0.5 GB. If 10 times the newest image's size passes 0.5 GB, lower the count or reopen the cost decision. ECR applies expiry within 24 hours after an image qualifies
 - Persistent: `prevent_destroy` stays, `force_delete` stays `false`, and no cleanup of temporary resources may delete the repository
@@ -80,7 +80,7 @@ Apply from the Mac, then a throwaway pull request, then the commit, whose push p
   3. Commit 3 also breaks a test: `checks` fails and `publish` is skipped
 - The pull request is closed without merging, and the branch is deleted. After the real commit, the push run on `main` passes all four jobs, and its summary shows the commit, tag, digest, and image ID. `describe-images` shows the same tag and digest, and the image ID equals the one in the `container` job's summary
 - From the Mac, `docker buildx imagetools inspect` on the digest shows one manifest for `linux/amd64`, with no index
-- Immutability: re-running `publish` fails at the push because the tag exists. Then, from the Mac, `put-image` of the same manifest re-serialized with `jq`, under the same tag, fails with `ImageTagAlreadyExistsException`. The digest under the tag does not change
+- Immutability: re-running `publish` pushes the same digest again and changes nothing. Then, from the Mac, `put-image` of the same manifest re-serialized with `jq`, under the same tag, fails with `ImageTagAlreadyExistsException`. The digest under the tag does not change
 - Expiry: from the Mac, `put-image` the re-serialized manifest under the tag `expiry-check`, and once more without a tag. After 24 hours, `start-lifecycle-policy-preview` with the applied policy expires only the untagged image. With the count lowered to 1 in `--lifecycle-policy-text`, it also expires the commit's image and keeps `expiry-check`. Then delete `expiry-check` with `batch-delete-image`, and see the untagged image disappear within a day
 - No log, summary, or file in Git contains the account ID or a credential
 - The steps in `README.md` to apply and to find a commit's digest work as written
@@ -90,7 +90,12 @@ Apply from the Mac, then a throwaway pull request, then the commit, whose push p
   - actionlint 1.7.12, with shellcheck, reports nothing on `ci.yml`
   - [Pull request #6](https://github.com/Mangamicker/corporate-ai-platform/pull/6), branch `ci-check-00016`. Commit 1: `checks`, `container`, and `terraform` passed, "Record image ID" ran, the save and upload steps were skipped, and `publish` was skipped. Commit 2: `publish` downloaded the artifact, and "Load image" printed `Loaded the tested image sha256:078cc25f... for linux/amd64`. It then failed at "Sign in to AWS" with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. Commit 3: `checks` failed at "Test", and `publish` was skipped. The pull request was closed without merging, and the branch was deleted
   - No changed file contains the account ID, and `alerts.auto.tfvars` stays ignored
-  - Still to run after the commit: the push run, the published image checks, immutability, expiry, and the README steps
+- Results on 2026-12-11, after commit `c4baa83`:
+  - The push run on `main` (run 48922475376) passed all four jobs. `publish` loaded `sha256:4f65e4a3...`, `linux/amd64`, and published `corporate-ai-platform:c4baa83b2b5d702e5a4908dfd0c8714f7ff54f8e` as `sha256:ab266e9a165a8450c6eba538e7aff8dd478ca307677d8ac4663d7721ee87d363`, 51,624,521 bytes. `describe-images` shows that one image with the same tag and digest. Its manifest is `application/vnd.docker.distribution.manifest.v2+json` with `config.digest` `sha256:4f65e4a3...`, the tested image ID. `docker buildx imagetools inspect` from the Mac shows one manifest, `linux/amd64`, with no index
+  - The logs never show the account ID: the registry appears only as `***.dkr.ecr.us-east-2.amazonaws.com`. "Check role has no other access" passed, and the job signed out of the registry
+  - The README commands work as written. The digest command returns the digest for `HEAD`, and `ImageNotFoundException` for `f48343b`, which was never published
+  - Changed from the spec: re-running `publish` (attempt 2) did not fail. Docker produced byte-identical layers and the same manifest digest, and ECR accepted the same digest under the same tag as a no-op; `imagePushedAt` stayed at the first push. The business rule, this check, `AGENTS.md`, and `README.md` now say so. Immutability holds where it matters: `put-image` of the manifest re-serialized with `jq -c` (`sha256:69633a8e...`) under the commit's tag failed with `ImageTagAlreadyExistsException`, and the tag still names `sha256:ab266e9a...`
+  - Expiry setup: the same re-serialized manifest was put under `expiry-check`, and the manifest re-serialized with `jq --indent 4` (`sha256:24a60a4b...`) was put without a tag, at 22:05 (UTC-5). Both reuse the same layers. Still to run after 22:05 on 2026-12-12: the two previews, deleting `expiry-check`, and watching the untagged image expire
 
 ## Files
 

@@ -294,7 +294,7 @@ To check a run, open the `publish` job of the latest push to `main` in the Actio
 
 Every push to `main` whose checks pass publishes the platform image to a private Amazon ECR repository, `corporate-ai-platform`, defined in `infrastructure/terraform/ecr.tf`. The `publish` job does not build anything. It takes the exact image that the `container` job tested in the same run, checks that its image ID matches, and pushes it tagged with the full commit SHA. A pull request, or a push whose checks fail, publishes nothing.
 
-Tags are immutable: a second push under an existing tag is refused, and there is no `latest`. Each image is identified by its digest, which later deployments use, never the tag. The image is a single `linux/amd64` image, the format Lambda runs.
+Tags are immutable: pushing a different image under an existing tag is refused, and there is no `latest`. Re-running `publish` for the same commit pushes the identical image again, which changes nothing. Each image is identified by its digest, which later deployments use, never the tag. The image is a single `linux/amd64` image, the format Lambda runs.
 
 The run's summary, at the bottom of the run page in the Actions tab, shows the commit, the tag, the digest, and the image ID. To find the digest of the image built from a commit, signed in as in "AWS CLI and sign-in":
 
