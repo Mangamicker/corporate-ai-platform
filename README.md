@@ -279,7 +279,7 @@ The copy becomes the latest version, and the replaced one stays in the history. 
 
 ## Pipeline sign-in to AWS
 
-The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role has no permissions yet: it can only confirm who it is. Later steps, such as publishing the image, add exactly what they need.
+The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role can only publish images (see "Published images"). Later steps, such as deploying, add exactly what they need.
 
 The provider and the role are defined in `infrastructure/terraform/github_oidc.tf` and applied from your Mac, as in "Terraform state". GitHub needs the role's ARN, which contains the account ID, so it is kept as the repository secret `AWS_ROLE_ARN` instead of in Git. GitHub masks secrets in its public logs. After an apply that creates or renames the role, store it without printing it:
 
@@ -288,7 +288,34 @@ terraform -chdir=infrastructure/terraform output -raw github_actions_role_arn | 
 gh secret list
 ```
 
-To check a run, open the `aws-identity` job of the latest push to `main` in the Actions tab. "Show role" prints `corporate-ai-platform-github-actions`, and "Check role has no other access" confirms that the role cannot list buckets. The account ID appears only as `***`.
+To check a run, open the `publish` job of the latest push to `main` in the Actions tab. "Sign in to AWS" succeeds, and "Check role has no other access" confirms that the role cannot list buckets. The account ID appears only as `***`.
+
+## Published images
+
+Every push to `main` whose checks pass publishes the platform image to a private Amazon ECR repository, `corporate-ai-platform`, defined in `infrastructure/terraform/ecr.tf`. The `publish` job does not build anything. It takes the exact image that the `container` job tested in the same run, checks that its image ID matches, and pushes it tagged with the full commit SHA. A pull request, or a push whose checks fail, publishes nothing.
+
+Tags are immutable: a second push under an existing tag is refused, and there is no `latest`. Each image is identified by its digest, which later deployments use, never the tag. The image is a single `linux/amd64` image, the format Lambda runs.
+
+The run's summary, at the bottom of the run page in the Actions tab, shows the commit, the tag, the digest, and the image ID. To find the digest of the image built from a commit, signed in as in "AWS CLI and sign-in":
+
+```bash
+aws ecr describe-images --repository-name corporate-ai-platform \
+  --image-ids imageTag="$(git rev-parse <commit>)" --query 'imageDetails[0].imageDigest' --output text
+```
+
+`<commit>` can be any name Git understands, such as `HEAD` or a short SHA. `git rev-parse` turns it into the full SHA of the tag. An error saying the image does not exist means that commit was not published, or that its image has expired.
+
+The pipeline's role can sign in to the registry, push to this repository, and read this repository's images. It cannot delete an image, change the repository or its rules, push to another repository, or read any other AWS resource.
+
+Old images expire automatically. ECR keeps the 10 most recent images and removes untagged images, such as leftovers from a failed push, a day after they arrive. It applies the rule within a day after an image qualifies. Ten images stay under the 0.5 GB that ADR 0001 prices, about $0.05 a month. To check the rule and the images:
+
+```bash
+aws ecr get-lifecycle-policy --repository-name corporate-ai-platform --query lifecyclePolicyText --output text
+aws ecr describe-images --repository-name corporate-ai-platform \
+  --query 'sort_by(imageDetails,&imagePushedAt)[].[imageTags[0],imageDigest,imageSizeInBytes,imagePushedAt]' --output table
+```
+
+The repository is persistent, like the state bucket: Terraform refuses to destroy it, and AWS refuses to delete it while it holds images. It is applied from your Mac, as in "Terraform state".
 
 ## Budget alerts
 
@@ -316,9 +343,9 @@ An alert is a warning, not a limit: AWS keeps every resource running and billing
 GitHub Actions runs four jobs on every push to `main`. Pull requests into `main` run the first three:
 
 - `checks` runs the same four checks, after installing from `uv.lock`.
-- `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above. If something fails, it prints the container logs. It always stops the profile at the end.
+- `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above, and records the tested image's ID in the run's summary. On pushes to `main` it also hands the image to `publish`. If something fails, it prints the container logs. It always stops the profile at the end.
 - `terraform` runs the Terraform checks for both parts with Terraform 1.17.3. It never signs in to AWS.
-- `aws-identity`, only on pushes to `main`, signs in to AWS with the role above and checks that it has no other access (see "Pipeline sign-in to AWS").
+- `publish`, only on pushes to `main` and only after the other three pass, signs in to AWS with the role above and publishes the tested image (see "Published images").
 
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 
