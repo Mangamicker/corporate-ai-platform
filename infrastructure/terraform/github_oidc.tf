@@ -34,3 +34,34 @@ resource "aws_iam_role" "github_actions" {
   assume_role_policy   = data.aws_iam_policy_document.github_actions_trust.json
   max_session_duration = 3600
 }
+
+data "aws_iam_policy_document" "github_actions_publish" {
+  # GetAuthorizationToken accepts no resource other than "*".
+  statement {
+    sid       = "SignInToRegistry"
+    effect    = "Allow"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "PushToPlatformRepository"
+    effect = "Allow"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:InitiateLayerUpload",
+      "ecr:UploadLayerPart",
+      "ecr:CompleteLayerUpload",
+      "ecr:PutImage",
+      "ecr:BatchGetImage",
+      "ecr:DescribeImages",
+    ]
+    resources = [aws_ecr_repository.platform.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "github_actions_publish" {
+  name   = "publish-platform-image"
+  role   = aws_iam_role.github_actions.id
+  policy = data.aws_iam_policy_document.github_actions_publish.json
+}

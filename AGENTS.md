@@ -13,7 +13,7 @@ Owned artifacts: the platform API and its workers, and the platform OpenAPI docu
 ```text
 corporate-ai-platform/
   .cursor/specs/      Specs for this repository
-  .github/workflows/ci.yml   CI workflow: Python checks, container and collection, Terraform checks, on pull requests and pushes to `main`
+  .github/workflows/ci.yml   CI workflow: Python checks, container and collection, Terraform checks, on pull requests and pushes to `main`; image publishing on pushes to `main`
   src/api/            FastAPI application (`api.main:app`)
     health.py         `GET /health` router and `HealthResponse`
     rag.py            `POST /v1/rag/retrieve` router, `RetrieveRequest`, `NotImplementedResponse`
@@ -26,7 +26,8 @@ corporate-ai-platform/
     unit/             API tests that need no server, network, or adapter
   infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user, Lambda Web Adapter 1.1.0 pinned by digest
   infrastructure/terraform/   Platform root module
-    github_oidc.tf    GitHub OIDC provider and role `corporate-ai-platform-github-actions`: trusted only for pushes to `main`, no policies
+    github_oidc.tf    GitHub OIDC provider and role `corporate-ai-platform-github-actions`: trusted only for pushes to `main`; inline policy `publish-platform-image`
+    ecr.tf            ECR repository `corporate-ai-platform`: immutable tags, AES256, scan on push off, `prevent_destroy`; lifecycle policy: untagged expire after 1 day, keep the 10 most recent
     budgets.tf        Budget `account-monthly-cost`: $10 a month for the whole account, before credits and refunds, email alerts at 50% and 100% actual and 100% forecast, `prevent_destroy`
     outputs.tf        `github_actions_role_arn`, copied into the `AWS_ROLE_ARN` repository secret
     versions.tf       Terraform `~> 1.17` and AWS provider `~> 6.75`
@@ -97,13 +98,13 @@ Both plans print `No changes.` today. The platform plan needs the local `alerts.
 
 ### Pipeline sign-in to AWS
 
-The `CI` workflow signs in to AWS through GitHub OIDC, never with access keys. The role `corporate-ai-platform-github-actions` trusts only tokens whose `aud` is `sts.amazonaws.com` and whose `sub` is `repo:Mangamicker@102830288/corporate-ai-platform@1488714497:ref:refs/heads/main`, the immutable format GitHub uses for repositories created after 2026-07-15. Pull requests, other branches, tags, and environments get a different `sub`, and AWS refuses them. The role has no policies: it can only call `sts:GetCallerIdentity`.
+The `CI` workflow signs in to AWS through GitHub OIDC, never with access keys. The role `corporate-ai-platform-github-actions` trusts only tokens whose `aud` is `sts.amazonaws.com` and whose `sub` is `repo:Mangamicker@102830288/corporate-ai-platform@1488714497:ref:refs/heads/main`, the immutable format GitHub uses for repositories created after 2026-07-15. Pull requests, other branches, tags, and environments get a different `sub`, and AWS refuses them. Its only policy, `publish-platform-image`, allows `ecr:GetAuthorizationToken` on `*`, the only resource that action accepts, and `ecr:BatchCheckLayerAvailability`, `InitiateLayerUpload`, `UploadLayerPart`, `CompleteLayerUpload`, `PutImage`, `BatchGetImage`, and `DescribeImages` on the `corporate-ai-platform` repository only.
 
 | Purpose | Command |
 | --- | --- |
 | Current subject prefix | `gh api repos/Mangamicker/corporate-ai-platform/actions/oidc/customization/sub` |
 | Store the role ARN after an apply | `terraform -chdir=infrastructure/terraform output -raw github_actions_role_arn \| gh secret set AWS_ROLE_ARN` |
-| Inspect the role | `aws iam get-role --role-name corporate-ai-platform-github-actions`, `aws iam list-attached-role-policies --role-name corporate-ai-platform-github-actions` |
+| Inspect the role | `aws iam get-role --role-name corporate-ai-platform-github-actions`, `aws iam get-role-policy --role-name corporate-ai-platform-github-actions --policy-name publish-platform-image` |
 
 `AWS_ROLE_ARN` is a repository secret only so that GitHub masks the account ID in public logs; it is not a credential. Pipe it as above so the ARN is never printed. If AWS answers `Not authorized to perform sts:AssumeRoleWithWebIdentity` on `main`, compare the subject prefix with `github_oidc.tf`.
 
@@ -118,6 +119,20 @@ The `CI` workflow signs in to AWS through GitHub OIDC, never with access keys. T
 | Inspect the alerts | `aws budgets describe-notifications-for-budget --account-id "$(aws sts get-caller-identity --query Account --output text)" --budget-name account-monthly-cost` |
 
 A new address receives nothing until it is verified with AWS: confirm AWS's verification email right after the apply that adds it. An alert that fires before then is lost, and AWS sends each alert only once a month. `describe-notifications-for-budget` prints `None` as the threshold type of the three alerts: AWS omits the default, `PERCENTAGE`. AWS refreshes budget spend up to three times a day, so an alert can arrive hours after the spend. The forecast alert stays silent until AWS has several weeks of usage history. An alert does not stop or limit anything: find the spending service in the billing console, and if a forecast or bill passes an approved ceiling, reopen that decision before more is spent.
+
+### Image registry
+
+`ecr.tf` defines the private ECR repository `corporate-ai-platform`, the platform's first paid resource: about $0.05 a month for 10 images, inside the ADR 0001 ceiling. The `publish` CI job pushes one image per push to `main`, tagged with the full commit SHA; nothing else pushes. Tags are immutable, so a tag always names the same digest, and a second push under it fails with `ImageTagAlreadyExistsException` or Docker's `tag invalid`. Deployments use the digest, never the tag.
+
+| Purpose | Command |
+| --- | --- |
+| Digest of a commit's image | `aws ecr describe-images --repository-name corporate-ai-platform --image-ids imageTag="$(git rev-parse <commit>)" --query 'imageDetails[0].imageDigest' --output text` |
+| List images | `aws ecr describe-images --repository-name corporate-ai-platform --query 'sort_by(imageDetails,&imagePushedAt)[].[imageTags[0],imageDigest,imageSizeInBytes,imagePushedAt]' --output table` |
+| Expiry rule | `aws ecr get-lifecycle-policy --repository-name corporate-ai-platform --query lifecyclePolicyText --output text` |
+| Preview the expiry rule | `aws ecr start-lifecycle-policy-preview --repository-name corporate-ai-platform`, then `aws ecr get-lifecycle-policy-preview --repository-name corporate-ai-platform` until `status` is `COMPLETE` |
+| Inspect the manifest | `aws ecr batch-get-image --repository-name corporate-ai-platform --image-ids imageDigest=<digest> --query 'images[0].imageManifest' --output text` |
+
+`describe-images` fails with `ImageNotFoundException` for a commit that was never published or whose image expired. ECR applies the expiry rule within 24 hours after an image qualifies. Images are about 51 MB compressed. The preview's `--lifecycle-policy-text` tries a different rule without applying it. Never print the repository URI or the registry address: both contain the account ID.
 
 ### Container
 
@@ -158,12 +173,12 @@ Start rebuilds the image from the current code (`pull_policy: build`) and return
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` (workflow `CI`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`, with four jobs in parallel:
+`.github/workflows/ci.yml` (workflow `CI`) runs on every pull request into `main` and every push to `main`, on `ubuntu-24.04`, with four jobs. The first three run in parallel, and `publish` waits for them:
 
 - `checks`: Checkout, Set up uv (`0.13.1`), Install (`uv sync --locked`), Lint, Format, Type check, and Test, running the same commands as the table above. The first failing step fails the job and the later ones are skipped.
-- `container`: Checkout, Start core profile (`docker compose --profile core up -d --wait`), Run Bruno collection (the command in the Bruno section), Show container logs (only when a step failed), and Stop core profile (always). It uses the runner's own Docker Engine and Compose with the same `compose.yaml` and Dockerfile.
+- `container`: Checkout, Start core profile (`docker compose --profile core up -d --wait`), Run Bruno collection (the command in the Bruno section), Record image ID (job output `image-id` and the summary), Save image and Upload image (only on pushes to `main`: `docker save` to artifact `platform-image`, kept 1 day), Show container logs (only when a step failed), and Stop core profile (always). It uses the runner's own Docker Engine and Compose with the same `compose.yaml` and Dockerfile. The runner uses Docker's classic image store, so the image ID is the config digest that the pushed manifest keeps.
 - `terraform`: Checkout, Set up Terraform (`1.17.3`, wrapper off), Format, Init, Validate, Init state store, and Validate state store, running the offline Terraform commands above. It never signs in to AWS.
-- `aws-identity`: only on pushes to `main`, skipped on pull requests. Sign in to AWS (`aws-actions/configure-aws-credentials`, role from the `AWS_ROLE_ARN` secret, `us-east-2`, 15-minute session, account ID masked), Show role (prints `corporate-ai-platform-github-actions`), and Check role has no other access (fails if `aws s3api list-buckets` succeeds). The first increment that grants the role a permission replaces that last step.
+- `publish`: only on pushes to `main`, after `checks`, `container`, and `terraform` pass; skipped on pull requests. No checkout. Download image, Load image (fails unless the ID equals `container`'s and the image is `linux/amd64`), Sign in to AWS (`aws-actions/configure-aws-credentials`, role from the `AWS_ROLE_ARN` secret, `us-east-2`, 15-minute session, account ID masked), Sign in to registry (address built from the session into `$GITHUB_ENV`, password piped to `docker login`), Push image (tag = full commit SHA), Record published image (fails unless the manifest is a single image whose config digest equals the tested ID, then writes commit, tag, digest, image ID, media type, and size to the summary), Check role has no other access (fails if `aws s3api list-buckets` succeeds), and Sign out of registry (always). Re-running it for a published commit fails at the push, by design.
 
 Results show in the pull request's Checks tab, as the commit status on `main`, in the repository's Actions tab, and in the README badge. To read them from the terminal: `gh run list --workflow ci.yml` and `gh run view <run-id> --log-failed`. Opening a pull request that changes `.github/workflows/` with `gh` needs the `workflow` token scope (`gh auth refresh -h github.com -s workflow`); without it GitHub answers with a generic server error instead of a permission message. `gh pr close --delete-branch` also deletes the local branch and switches to `main`, so take anything you need from the branch before closing.
 
@@ -203,13 +218,14 @@ In the Bruno desktop app (4.x), with the server running:
 - The image runs as UID `10001`, never root, and holds only `/app/.venv` and the root-owned adapter at `/opt/extensions/lambda-adapter`. A new file reaches the build only by adding it to the `.dockerignore` allowlist; never allow `.env*`, `.git/`, `.venv/`, or `tests/`.
 - The `uv` version is the same in three places: local, the Dockerfile's `uv` image tag, and `version` in `ci.yml`'s Set up uv step. Update all three together.
 - CI steps run exactly the commands in the Commands table. When a command changes there, change `ci.yml` in the same commit.
-- CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, and the `pull_request` trigger, never `pull_request_target`. Only `aws-identity` gets `id-token: write` and reads a secret, `AWS_ROLE_ARN`, and it runs only on pushes to `main`. No other job reads secrets, and no AWS access key is ever stored. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
+- CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, and the `pull_request` trigger, never `pull_request_target`. Only `publish` gets `id-token: write` and reads a secret, `AWS_ROLE_ARN`, and it runs only on pushes to `main`, after the other jobs pass. No other job reads secrets, and no AWS access key is ever stored. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
 - Every local service goes in `compose.yaml` under a profile from section 5 of `BANKING_AI_PLATFORM_SPEC_v2.md` (core, rag, memory, messaging, ai-local, observability, mcp, full), and publishes its ports on `127.0.0.1` only. Add a profile with its first service, never empty. No `environment`, `env_file`, or secret value is written in `compose.yaml`.
 - Terraform `plan` and `apply` run only from the Mac with short-lived credentials from `aws login`, never in CI and never with access keys. No new resource is created without cost approval. Never commit `.terraform/`, state, plans, or `.tfvars` files.
 - The bucket name and account ID never go into Git: the bucket is passed at init with `-backend-config`, built from the signed-in account. Never set `profile` in a `provider` or `backend` block; choose it with `AWS_PROFILE`.
 - The API runs in AWS as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: Lambda container image with LWA, API Gateway REST API with `AWS_IAM` and streaming, no VPC, and a ceiling of $10 a month. A different compute, entry point, or network, or a cost above the ceiling, needs a new ADR first.
 - The state bucket is persistent. Never remove its `prevent_destroy`, and never let a cleanup of temporary resources delete it.
 - The budget `account-monthly-cost` is persistent too: keep its `prevent_destroy`, and never let a cleanup delete it. Every approval that adds a monthly ceiling raises `limit_amount` to the new sum in the same change; it covers the whole account, including banking-api.
+- The ECR repository `corporate-ai-platform` is persistent too: keep `prevent_destroy` and `force_delete = false`, and never let a cleanup delete it. Keep tags immutable, never add a moving tag such as `latest`, and deploy only by digest. `publish` pushes the image `container` tested and never builds its own. The pipeline role gets only the ECR actions listed under "Pipeline sign-in to AWS"; a later increment adds its own permissions in the same file. If 10 times the newest image's size passes 0.5 GB, lower the kept count or reopen the cost decision.
 - Alert addresses are personal data: they live only in the local `alerts.auto.tfvars` and in the state. Never commit that file, never print it, and keep `budget_alert_emails` sensitive.
 - The region `us-east-2` is written in four places: both `backend.tf` files and both `aws_region` defaults. Change them together. The AWS account is a project from AWS's new sign-up experience: AWS fixed its home region to `us-east-2` and denies regional resources anywhere else, so never move resources to another region.
 - `.terraform.lock.hcl` is committed in both root modules. Change provider versions only in `versions.tf`, keep the two root modules on the same pins, then refresh both lock files for both platforms and commit them together.
@@ -240,4 +256,5 @@ In the Bruno desktop app (4.x), with the server running:
   00013-compute-cost-comparison/spec.md   AI-00013, roadmap 01.11
   00014-aws-budget-alerts/spec.md   AI-00014, FinOps FIN-01
   00015-lambda-web-adapter/spec.md   AI-00015, roadmap 01.12
+  00016-publish-platform-image/spec.md   AI-00016, roadmap 01.12
 ```
