@@ -157,6 +157,27 @@ Stop the container with `Ctrl+C`, or `docker stop corporate-ai-platform` from an
 
 Stop the local `uv run uvicorn` server before running the container. With Colima, `docker run` does not fail when port 8001 is taken, and your requests keep reaching the local server. `docker logs corporate-ai-platform` shows each request the container received.
 
+### Lambda Web Adapter
+
+The platform API will run on AWS Lambda from this same image ([ADR 0001](docs/adr/0001-platform-compute-and-networking.md)). For that, the image includes Lambda Web Adapter 1.1.0, a small program from AWS that receives each Lambda invocation and passes it to Uvicorn as an ordinary HTTP request. Lambda starts it from `/opt/extensions/`. Docker never does, so locally, in Compose, and in CI the image runs exactly as before, and the logs show only Uvicorn.
+
+The adapter reads three settings from the image:
+
+| Setting | Value | Meaning |
+| --- | --- | --- |
+| `AWS_LWA_INVOKE_MODE` | `response_stream` | Responses are streamed back to the caller as the API writes them |
+| `AWS_LWA_PORT` | `8001` | The port Uvicorn listens on |
+| `AWS_LWA_READINESS_CHECK_PATH` | `/health` | Lambda sends the first request only after this path answers |
+
+The Dockerfile copies the adapter from `public.ecr.aws/awsguru/aws-lambda-adapter`, naming both its version tag and its digest. The digest fixes the exact content, so a re-published tag cannot change the image, and it covers both the Mac's `arm64` and the `amd64` build used by CI and Lambda.
+
+To update the adapter:
+
+1. Read the release notes on [GitHub](https://github.com/awslabs/aws-lambda-web-adapter/releases) for renamed or new settings.
+2. Get the new digest: `docker buildx imagetools inspect public.ecr.aws/awsguru/aws-lambda-adapter:<version>`. Take the top `Digest` line, the one above `Manifests`.
+3. In the Dockerfile, replace both the tag and the digest in the adapter's `COPY` line.
+4. Rebuild, check the adapter with `docker run --rm corporate-ai-platform:local ls -lA /opt/extensions`, and run the Compose and collection checks.
+
 ## Run with Compose
 
 `compose.yaml` groups the local services into profiles. Today the `core` profile holds only the platform API. With Colima started, from the repository root:

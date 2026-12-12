@@ -24,7 +24,7 @@ corporate-ai-platform/
   tests/              Pytest suite
     conftest.py       `client` fixture: in-memory `TestClient` over `api.main:app`
     unit/             API tests that need no server, network, or adapter
-  infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user
+  infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user, Lambda Web Adapter 1.1.0 pinned by digest
   infrastructure/terraform/   Platform root module
     github_oidc.tf    GitHub OIDC provider and role `corporate-ai-platform-github-actions`: trusted only for pushes to `main`, no policies
     budgets.tf        Budget `account-monthly-cost`: $10 a month for the whole account, before credits and refunds, email alerts at 50% and 100% actual and 100% forecast, `prevent_destroy`
@@ -133,6 +133,16 @@ Requires Docker Engine in a Colima virtual machine, with the `docker` CLI and `d
 
 With the container running, the health, retrieve, and Bruno checks above work unchanged. Stop the local `uv run uvicorn` server first: with Colima, a taken port 8001 does not make `docker run` fail, and requests keep reaching the local server. `docker logs` shows whether the container received them.
 
+The image carries Lambda Web Adapter (LWA) 1.1.0 at `/opt/extensions/lambda-adapter`, as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides. In Lambda, the adapter receives each invocation and forwards it as HTTP to Uvicorn. Outside Lambda nothing starts it: Docker runs only `CMD`, so the image behaves the same locally, in Compose, and in CI, and the logs show only Uvicorn. It reads three settings from the image's `ENV`: `AWS_LWA_INVOKE_MODE=response_stream`, `AWS_LWA_PORT=8001`, and `AWS_LWA_READINESS_CHECK_PATH=/health`. Any status from 100 to 499 on `/health` counts as ready, LWA's default.
+
+| Purpose | Command |
+| --- | --- |
+| Adapter in the image | `docker run --rm corporate-ai-platform:local ls -lA /opt/extensions` |
+| Adapter settings | `docker image inspect corporate-ai-platform:local --format '{{json .Config.Env}}'` |
+| Digest of an adapter version | `docker buildx imagetools inspect public.ecr.aws/awsguru/aws-lambda-adapter:<version>`, the top `Digest` line |
+
+The adapter's `COPY` names its tag and its manifest list digest. The digest decides the content, and covers both `linux/arm64` (the Mac) and `linux/amd64` (CI and Lambda). The update steps are in the README under "Lambda Web Adapter".
+
 ### Compose
 
 Also requires the Docker Compose plugin (`brew install docker-compose`), found through the same `cliPluginsExtraDirs` key. Ready when `docker compose version` prints a version. Pass `--profile core` on every command.
@@ -190,7 +200,7 @@ In the Bruno desktop app (4.x), with the server running:
 - Add dependencies with `uv add` (or `uv add --dev`) so `pyproject.toml` and `uv.lock` change together.
 - Uvicorn binds to `127.0.0.1`. Do not expose the API on the network locally.
 - In the container, Uvicorn listens on `0.0.0.0` so the host can reach it, and `docker run` publishes the port on `127.0.0.1` only. Never publish it as `-p 8001:8001`, which opens it to the network.
-- The image runs as UID `10001`, never root, and holds only `/app/.venv`. A new file reaches the build only by adding it to the `.dockerignore` allowlist; never allow `.env*`, `.git/`, `.venv/`, or `tests/`.
+- The image runs as UID `10001`, never root, and holds only `/app/.venv` and the root-owned adapter at `/opt/extensions/lambda-adapter`. A new file reaches the build only by adding it to the `.dockerignore` allowlist; never allow `.env*`, `.git/`, `.venv/`, or `tests/`.
 - The `uv` version is the same in three places: local, the Dockerfile's `uv` image tag, and `version` in `ci.yml`'s Set up uv step. Update all three together.
 - CI steps run exactly the commands in the Commands table. When a command changes there, change `ci.yml` in the same commit.
 - CI keeps `permissions: contents: read`, checkout with `persist-credentials: false`, and the `pull_request` trigger, never `pull_request_target`. Only `aws-identity` gets `id-token: write` and reads a secret, `AWS_ROLE_ARN`, and it runs only on pushes to `main`. No other job reads secrets, and no AWS access key is ever stored. Every `uses:` is pinned to a full 40-character commit SHA with its version as a comment.
@@ -204,6 +214,7 @@ In the Bruno desktop app (4.x), with the server running:
 - The region `us-east-2` is written in four places: both `backend.tf` files and both `aws_region` defaults. Change them together. The AWS account is a project from AWS's new sign-up experience: AWS fixed its home region to `us-east-2` and denies regional resources anywhere else, so never move resources to another region.
 - `.terraform.lock.hcl` is committed in both root modules. Change provider versions only in `versions.tf`, keep the two root modules on the same pins, then refresh both lock files for both platforms and commit them together.
 - CI installs Terraform `1.17.3` exactly; `required_version` is `~> 1.17` so a newer local Homebrew 1.x works. Raise both together.
+- Lambda Web Adapter is pinned by tag and manifest list digest together; change both in the same commit, never the tag alone. The image sets only the LWA settings ADR 0001 lists, and `src/` holds no Lambda-specific code.
 - Health checks live in `compose.yaml`, not in the Dockerfile. The image has no `curl`, so checks call the endpoint with Python's `urllib`.
 - Pyright is installed as `pyright[nodejs]`, which bundles Node, so type checking works offline.
 - Bruno collection files use OpenCollection YAML only; never mix in `.bru` files. Keep them valid against the OpenCollection v1.0.0 JSON schema.
@@ -228,4 +239,5 @@ In the Bruno desktop app (4.x), with the server running:
   00012-github-oidc-role/spec.md    AI-00012, roadmap 01.10
   00013-compute-cost-comparison/spec.md   AI-00013, roadmap 01.11
   00014-aws-budget-alerts/spec.md   AI-00014, FinOps FIN-01
+  00015-lambda-web-adapter/spec.md   AI-00015, roadmap 01.12
 ```
