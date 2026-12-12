@@ -307,7 +307,7 @@ aws ecr describe-images --repository-name corporate-ai-platform \
 
 The pipeline's role can sign in to the registry, push to this repository, and read this repository's images. It cannot delete an image, change the repository or its rules, push to another repository, or read any other AWS resource.
 
-Old images expire automatically. ECR keeps the 10 most recent images and removes untagged images, such as leftovers from a failed push, a day after they arrive. It applies the rule within a day after an image qualifies. Ten images stay under the 0.5 GB that ADR 0001 prices, about $0.05 a month. To check the rule and the images:
+Old images expire automatically. ECR never expires the image the PROD function runs (see "PROD function"), keeps the 9 most recent other images, and removes untagged images, such as leftovers from a failed push, a day after they arrive. It applies the rule within a day after an image qualifies. Ten images stay under the 0.5 GB that ADR 0001 prices, about $0.05 a month. To check the rule and the images:
 
 ```bash
 aws ecr get-lifecycle-policy --repository-name corporate-ai-platform --query lifecyclePolicyText --output text
@@ -316,6 +316,41 @@ aws ecr describe-images --repository-name corporate-ai-platform \
 ```
 
 The repository is persistent, like the state bucket: Terraform refuses to destroy it, and AWS refuses to delete it while it holds images. It is applied from your Mac, as in "Terraform state".
+
+## PROD function
+
+In PROD, the platform API runs as the Lambda function `corporate-ai-platform-api`, defined in `infrastructure/terraform/lambda.tf`, as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: the published image, 512 MB, x86_64, and a 35-second timeout, the 30-second run deadline plus time to close the response. Inside the function, the Lambda Web Adapter turns each invocation into an HTTP request to Uvicorn. The function has no address of its own yet: only someone signed in to the account can invoke it. Its role can only write its logs, which are kept for 30 days. Idle, it costs nothing; at a few thousand requests a month, about $0.02.
+
+The function runs one image, by its digest. `lambda.tf` names the commit and the digest at the top, so Git shows what PROD runs. To deploy another published commit, find its digest as in "Published images", set both values, and plan and apply as in "Terraform state". The plan fails if that commit was never published, if its image expired, or if its tag names a different digest. Never change the function's code with `aws lambda update-function-code`: the next apply puts the image from `lambda.tf` back. The expiry rule names the deployed commit too, because Lambda stops the function if its image disappears from the registry.
+
+To invoke it with the synthetic events in `infrastructure/lambda/events/`, signed in as in "AWS CLI and sign-in":
+
+```bash
+aws lambda invoke --function-name corporate-ai-platform-api \
+  --payload fileb://infrastructure/lambda/events/get-health.json \
+  --log-type Tail --query LogResult --output text /tmp/get-health.out | base64 --decode
+tr '\0' '|' < /tmp/get-health.out; echo
+```
+
+The first command prints the end of the invocation's log, ending with a `REPORT` line that shows the duration, and, on a cold start, `Init Duration`. The second prints the response the way API Gateway receives it: a JSON prelude with `"statusCode":200` and the headers, eight null bytes shown as `||||||||`, then `{"status":"ok"}`. `post-retrieve.json` gets `"statusCode":501` and `{"detail":"Retrieval is not implemented yet."}`. A cold start, the first request in a new execution environment, adds about 1.5 to 2 seconds while Uvicorn starts; later requests take a few milliseconds.
+
+To read the logs:
+
+```bash
+aws logs tail /aws/lambda/corporate-ai-platform-api --since 1h --format short
+```
+
+On a cold start, Uvicorn's startup and the adapter's own `GET /health` readiness check come first, then `EXTENSION Name: lambda-adapter State: Ready`, then the request between `START` and `END`.
+
+The function holds no data. To remove it and stop its costs, plan and apply from your Mac:
+
+```bash
+terraform -chdir=infrastructure/terraform apply -destroy \
+  -target=aws_lambda_function.platform_api -target=aws_iam_role.platform_api \
+  -target=aws_cloudwatch_log_group.platform_api -target=aws_ecr_repository_policy.platform
+```
+
+It destroys the function, its role and the role's policy, its logs, and the registry policy that lets Lambda pull the image. The registry, its images, the state bucket, and the budget stay. The next apply creates the function again, so to keep it removed, also delete `lambda.tf` and the "Keep the image the Lambda function runs" rule in `ecr.tf` in a commit.
 
 ## Budget alerts
 

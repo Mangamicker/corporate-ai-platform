@@ -1,0 +1,31 @@
+{
+  "resource": "/{proxy+}",
+  "path": "/v1/rag/retrieve",
+  "httpMethod": "POST",
+  "headers": {
+    "Accept": "application/json",
+    "Content-Type": "application/json"
+  },
+  "multiValueHeaders": {
+    "Accept": ["application/json"],
+    "Content-Type": ["application/json"]
+  },
+  "queryStringParameters": null,
+  "multiValueQueryStringParameters": null,
+  "pathParameters": {
+    "proxy": "v1/rag/retrieve"
+  },
+  "stageVariables": null,
+  "requestContext": {
+    "resourcePath": "/{proxy+}",
+    "httpMethod": "POST",
+    "path": "/v1/rag/retrieve",
+    "stage": "prod",
+    "requestId": "00000000-0000-0000-0000-000000000000",
+    "identity": {
+      "sourceIp": "192.0.2.10"
+    }
+  },
+  "body": "{\"knowledge_base\":\"credit-contracts\",\"query\":\"How do I prepay my loan?\"}",
+  "isBase64Encoded": false
+}

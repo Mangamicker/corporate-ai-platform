@@ -1,0 +1,29 @@
+{
+  "resource": "/{proxy+}",
+  "path": "/health",
+  "httpMethod": "GET",
+  "headers": {
+    "Accept": "application/json"
+  },
+  "multiValueHeaders": {
+    "Accept": ["application/json"]
+  },
+  "queryStringParameters": null,
+  "multiValueQueryStringParameters": null,
+  "pathParameters": {
+    "proxy": "health"
+  },
+  "stageVariables": null,
+  "requestContext": {
+    "resourcePath": "/{proxy+}",
+    "httpMethod": "GET",
+    "path": "/health",
+    "stage": "prod",
+    "requestId": "00000000-0000-0000-0000-000000000000",
+    "identity": {
+      "sourceIp": "192.0.2.10"
+    }
+  },
+  "body": null,
+  "isBase64Encoded": false
+}

@@ -25,9 +25,11 @@ corporate-ai-platform/
     conftest.py       `client` fixture: in-memory `TestClient` over `api.main:app`
     unit/             API tests that need no server, network, or adapter
   infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user, Lambda Web Adapter 1.1.0 pinned by digest
+  infrastructure/lambda/events/   Synthetic API Gateway REST proxy events for direct invocations: `get-health.json`, `post-retrieve.json`
   infrastructure/terraform/   Platform root module
     github_oidc.tf    GitHub OIDC provider and role `corporate-ai-platform-github-actions`: trusted only for pushes to `main`; inline policy `publish-platform-image`
-    ecr.tf            ECR repository `corporate-ai-platform`: immutable tags, AES256, scan on push off, `prevent_destroy`; lifecycle policy: untagged expire after 1 day, keep the 10 most recent
+    ecr.tf            ECR repository `corporate-ai-platform`: immutable tags, AES256, scan on push off, `prevent_destroy`; lifecycle policy: untagged expire after 1 day, the deployed commit's image never expires, keep the 9 most recent others
+    lambda.tf         PROD function `corporate-ai-platform-api`: the deployed commit and digest in `locals`, image by digest, 512 MB, x86_64, 35 s; role `corporate-ai-platform-api-lambda` with only `write-own-logs`; log group kept 30 days; repository policy letting Lambda pull for this function only
     budgets.tf        Budget `account-monthly-cost`: $10 a month for the whole account, before credits and refunds, email alerts at 50% and 100% actual and 100% forecast, `prevent_destroy`
     outputs.tf        `github_actions_role_arn`, copied into the `AWS_ROLE_ARN` repository secret
     versions.tf       Terraform `~> 1.17` and AWS provider `~> 6.75`
@@ -122,7 +124,7 @@ A new address receives nothing until it is verified with AWS: confirm AWS's veri
 
 ### Image registry
 
-`ecr.tf` defines the private ECR repository `corporate-ai-platform`, the platform's first paid resource: about $0.05 a month for 10 images, inside the ADR 0001 ceiling. The `publish` CI job pushes one image per push to `main`, tagged with the full commit SHA; nothing else pushes. Tags are immutable, so a tag always names the same digest: pushing a different digest under it fails with `ImageTagAlreadyExistsException`, and pushing the same digest again changes nothing. Deployments use the digest, never the tag.
+`ecr.tf` defines the private ECR repository `corporate-ai-platform`, the platform's first paid resource: about $0.05 a month for at most 10 images, the deployed one and 9 others, inside the ADR 0001 ceiling. The `publish` CI job pushes one image per push to `main`, tagged with the full commit SHA; nothing else pushes. Tags are immutable, so a tag always names the same digest: pushing a different digest under it fails with `ImageTagAlreadyExistsException`, and pushing the same digest again changes nothing. Deployments use the digest, never the tag.
 
 | Purpose | Command |
 | --- | --- |
@@ -132,7 +134,21 @@ A new address receives nothing until it is verified with AWS: confirm AWS's veri
 | Preview the expiry rule | `aws ecr start-lifecycle-policy-preview --repository-name corporate-ai-platform`, then `aws ecr get-lifecycle-policy-preview --repository-name corporate-ai-platform` until `status` is `COMPLETE` |
 | Inspect the manifest | `aws ecr batch-get-image --repository-name corporate-ai-platform --image-ids imageDigest=<digest> --query 'images[0].imageManifest' --output text` |
 
-`describe-images` fails with `ImageNotFoundException` for a commit that was never published or whose image expired. ECR applies the expiry rule within 24 hours after an image qualifies. Images are about 51 MB compressed. The preview's `--lifecycle-policy-text` tries a different rule without applying it. Never print the repository URI or the registry address: both contain the account ID.
+`describe-images` fails with `ImageNotFoundException` for a commit that was never published or whose image expired. ECR applies the expiry rule within 24 hours after an image qualifies. Images are about 51 MB compressed. The preview's `--lifecycle-policy-text` tries a different rule without applying it. An image selected by a rule's tag filter is never expired by a lower-priority rule: that is how rule 2 keeps the deployed image and rule 1 keeps untagged images for a day. Never print the repository URI or the registry address: both contain the account ID.
+
+### PROD function
+
+`lambda.tf` defines the Lambda function `corporate-ai-platform-api`, which runs the published image as ADR 0001 decides. `locals` names `platform_image_commit` and `platform_image_digest`. The function's `image_uri` is the repository URL with that digest, and `data.aws_ecr_image.platform` fails the plan unless the commit's tag exists and names that digest. Rule 2 of the expiry policy names the same commit, because Lambda puts a function in `Failed` when its image disappears. The function has no function URL and no resource-based policy, so only principals of this account can invoke it. Its role can only create streams in and write to its own log group. The Lambda service, not the role, pulls the image, under a repository policy limited by `aws:SourceArn` to this function.
+
+| Purpose | Command |
+| --- | --- |
+| Deploy a published commit | Set both `locals` in `lambda.tf` (digest from "Image registry"), then plan and apply |
+| Invoke with a synthetic event | `aws lambda invoke --function-name corporate-ai-platform-api --payload fileb://infrastructure/lambda/events/get-health.json --log-type Tail --query LogResult --output text /tmp/get-health.out \| base64 --decode`, then `tr '\0' '\|' < /tmp/get-health.out` |
+| Logs | `aws logs tail /aws/lambda/corporate-ai-platform-api --since 1h --format short` |
+| Configuration | `aws lambda get-function-configuration --function-name corporate-ai-platform-api --query '{mem:MemorySize,arch:Architectures,timeout:Timeout,sha:CodeSha256,state:State}'` |
+| Remove the deployment | `terraform -chdir=infrastructure/terraform apply -destroy -target=aws_lambda_function.platform_api -target=aws_iam_role.platform_api -target=aws_cloudwatch_log_group.platform_api -target=aws_ecr_repository_policy.platform` |
+
+The function is in response stream mode, and the AWS CLI 2.x has no streaming invoke, so `aws lambda invoke` gets the response buffered. The output file holds LWA's prelude (`{"statusCode":200,"headers":{...},"cookies":[]}`), eight null bytes, then the body: `{"status":"ok"}` for `get-health.json`, and `501` with `{"detail":"Retrieval is not implemented yet."}` for `post-retrieve.json`. `CodeSha256` is the deployed digest without `sha256:`. Measured on 2026-12-11: a cold start adds 1.4 to 2.2 s of `Init Duration`, a warm request takes about 3 ms, and Lambda sometimes starts environments ahead of a burst, whose first request then shows no `Init Duration`. Container-image functions log no `INIT_START`; a cold start shows Uvicorn's startup and LWA's readiness `GET /health` before `EXTENSION Name: lambda-adapter State: Ready`. LWA's `app is not ready after 2000ms` at a cold start is informational. The removal also destroys the role's inline policy, and the next apply recreates everything, so a lasting removal also deletes `lambda.tf` and rule 2 in a commit.
 
 ### Container
 
@@ -225,7 +241,8 @@ In the Bruno desktop app (4.x), with the server running:
 - The API runs in AWS as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: Lambda container image with LWA, API Gateway REST API with `AWS_IAM` and streaming, no VPC, and a ceiling of $10 a month. A different compute, entry point, or network, or a cost above the ceiling, needs a new ADR first.
 - The state bucket is persistent. Never remove its `prevent_destroy`, and never let a cleanup of temporary resources delete it.
 - The budget `account-monthly-cost` is persistent too: keep its `prevent_destroy`, and never let a cleanup delete it. Every approval that adds a monthly ceiling raises `limit_amount` to the new sum in the same change; it covers the whole account, including banking-api.
-- The ECR repository `corporate-ai-platform` is persistent too: keep `prevent_destroy` and `force_delete = false`, and never let a cleanup delete it. Keep tags immutable, never add a moving tag such as `latest`, and deploy only by digest. `publish` pushes the image `container` tested and never builds its own. The pipeline role gets only the ECR actions listed under "Pipeline sign-in to AWS"; a later increment adds its own permissions in the same file. If 10 times the newest image's size passes 0.5 GB, lower the kept count or reopen the cost decision.
+- The ECR repository `corporate-ai-platform` is persistent too: keep `prevent_destroy` and `force_delete = false`, and never let a cleanup delete it. Keep tags immutable, never add a moving tag such as `latest`, and deploy only by digest. `publish` pushes the image `container` tested and never builds its own. The pipeline role gets only the ECR actions listed under "Pipeline sign-in to AWS"; a later increment adds its own permissions in the same file. If 10 times the newest image's size passes 0.5 GB, lower the kept count or reopen the cost decision. Keep the rule that names the deployed commit, and keep it equal to `local.platform_image_commit`.
+- The PROD function runs exactly `local.platform_image_digest`. Change the commit and the digest together, only to an image `publish` listed, and deploy only with Terraform from the Mac, never with `aws lambda update-function-code`. The function sets no environment variables: LWA settings come only from the image. Its role gets only what a route uses, in the increment that adds the route; today, only its own logs. The timeout is the 30 s run deadline plus 5 s; a route that needs longer raises it in its own spec. Never add a function URL; callers arrive through the API Gateway entry point (`AI-00018`). Never widen the repository policy beyond Lambda pulling for this function. The function, its role, its log group, and the repository policy hold no data and may be removed; the registry, state bucket, and budget stay.
 - Alert addresses are personal data: they live only in the local `alerts.auto.tfvars` and in the state. Never commit that file, never print it, and keep `budget_alert_emails` sensitive.
 - The region `us-east-2` is written in four places: both `backend.tf` files and both `aws_region` defaults. Change them together. The AWS account is a project from AWS's new sign-up experience: AWS fixed its home region to `us-east-2` and denies regional resources anywhere else, so never move resources to another region.
 - `.terraform.lock.hcl` is committed in both root modules. Change provider versions only in `versions.tf`, keep the two root modules on the same pins, then refresh both lock files for both platforms and commit them together.
@@ -257,4 +274,5 @@ In the Bruno desktop app (4.x), with the server running:
   00014-aws-budget-alerts/spec.md   AI-00014, FinOps FIN-01
   00015-lambda-web-adapter/spec.md   AI-00015, roadmap 01.12
   00016-publish-platform-image/spec.md   AI-00016, roadmap 01.12
+  00017-platform-api-lambda-function/spec.md   AI-00017, roadmap 01.13
 ```
