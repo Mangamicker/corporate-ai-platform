@@ -27,10 +27,12 @@ corporate-ai-platform/
   infrastructure/docker/Dockerfile   Two-stage image: locked runtime dependencies, non-root user
   infrastructure/terraform/   Platform root module
     github_oidc.tf    GitHub OIDC provider and role `corporate-ai-platform-github-actions`: trusted only for pushes to `main`, no policies
+    budgets.tf        Budget `account-monthly-cost`: $10 a month for the whole account, before credits and refunds, email alerts at 50% and 100% actual and 100% forecast, `prevent_destroy`
     outputs.tf        `github_actions_role_arn`, copied into the `AWS_ROLE_ARN` repository secret
     versions.tf       Terraform `~> 1.17` and AWS provider `~> 6.75`
     providers.tf      `aws` provider, region from `var.aws_region`
-    variables.tf      `aws_region` input, default `us-east-2`
+    variables.tf      `aws_region` input, default `us-east-2`; `budget_alert_emails`, sensitive, no default
+    alerts.auto.tfvars   Local only, ignored by Git: the alert addresses, loaded automatically by plan and apply
     backend.tf        S3 backend, key `platform/terraform.tfstate`, native lock; bucket given at init
     .terraform.lock.hcl   Exact AWS provider build and hashes (`darwin_arm64`, `linux_amd64`), committed
     state-store/      Root module for the state bucket, with its own lock file
@@ -91,7 +93,7 @@ Plan and apply need AWS CLI `2.32` or later (`brew install awscli`; an AWS CLI 1
 | Plan | `terraform -chdir=infrastructure/terraform plan` |
 | Same for the state store | init and plan above with `-chdir=infrastructure/terraform/state-store` |
 
-Both plans print `No changes.` today. A second run while the state is locked fails with `Error acquiring the state lock`. A Terraform process that is killed, not cancelled, leaves its `.tflock` behind: confirm that no run is active, then use `terraform force-unlock <ID>`. The agent's shell stops background processes when a command ends, so never leave an apply waiting in the background. The restore steps, with `aws s3api list-object-versions` and `copy-object`, are in the README under "Terraform state".
+Both plans print `No changes.` today. The platform plan needs the local `alerts.auto.tfvars` (see "AWS budget"); without it, plan asks for `budget_alert_emails`, or fails with `-input=false`. A second run while the state is locked fails with `Error acquiring the state lock`. A Terraform process that is killed, not cancelled, leaves its `.tflock` behind: confirm that no run is active, then use `terraform force-unlock <ID>`. The agent's shell stops background processes when a command ends, so never leave an apply waiting in the background. The restore steps, with `aws s3api list-object-versions` and `copy-object`, are in the README under "Terraform state".
 
 ### Pipeline sign-in to AWS
 
@@ -104,6 +106,18 @@ The `CI` workflow signs in to AWS through GitHub OIDC, never with access keys. T
 | Inspect the role | `aws iam get-role --role-name corporate-ai-platform-github-actions`, `aws iam list-attached-role-policies --role-name corporate-ai-platform-github-actions` |
 
 `AWS_ROLE_ARN` is a repository secret only so that GitHub masks the account ID in public logs; it is not a credential. Pipe it as above so the ARN is never printed. If AWS answers `Not authorized to perform sts:AssumeRoleWithWebIdentity` on `main`, compare the subject prefix with `github_oidc.tf`.
+
+### AWS budget
+
+`budgets.tf` defines `account-monthly-cost`, the account's only budget. Its amount is the sum of the approved monthly ceilings, today $10 from ADR 0001. It counts spend before credits and refunds, because the free plan credits would otherwise show $0. It emails the addresses in `alerts.auto.tfvars` when actual spend passes 50% and 100%, and when the forecast passes 100%. Budgets and email alerts are free; budgets with actions and budget reports are not, and are not used.
+
+| Purpose | Command |
+| --- | --- |
+| Create the address file (once per Mac) | `echo 'budget_alert_emails = ["you@example.com"]' > infrastructure/terraform/alerts.auto.tfvars` |
+| Inspect the budget | `aws budgets describe-budget --account-id "$(aws sts get-caller-identity --query Account --output text)" --budget-name account-monthly-cost` |
+| Inspect the alerts | `aws budgets describe-notifications-for-budget --account-id "$(aws sts get-caller-identity --query Account --output text)" --budget-name account-monthly-cost` |
+
+A new address receives nothing until it is verified with AWS: confirm AWS's verification email right after the apply that adds it. An alert that fires before then is lost, and AWS sends each alert only once a month. `describe-notifications-for-budget` prints `None` as the threshold type of the three alerts: AWS omits the default, `PERCENTAGE`. AWS refreshes budget spend up to three times a day, so an alert can arrive hours after the spend. The forecast alert stays silent until AWS has several weeks of usage history. An alert does not stop or limit anything: find the spending service in the billing console, and if a forecast or bill passes an approved ceiling, reopen that decision before more is spent.
 
 ### Container
 
@@ -185,6 +199,8 @@ In the Bruno desktop app (4.x), with the server running:
 - The bucket name and account ID never go into Git: the bucket is passed at init with `-backend-config`, built from the signed-in account. Never set `profile` in a `provider` or `backend` block; choose it with `AWS_PROFILE`.
 - The API runs in AWS as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: Lambda container image with LWA, API Gateway REST API with `AWS_IAM` and streaming, no VPC, and a ceiling of $10 a month. A different compute, entry point, or network, or a cost above the ceiling, needs a new ADR first.
 - The state bucket is persistent. Never remove its `prevent_destroy`, and never let a cleanup of temporary resources delete it.
+- The budget `account-monthly-cost` is persistent too: keep its `prevent_destroy`, and never let a cleanup delete it. Every approval that adds a monthly ceiling raises `limit_amount` to the new sum in the same change; it covers the whole account, including banking-api.
+- Alert addresses are personal data: they live only in the local `alerts.auto.tfvars` and in the state. Never commit that file, never print it, and keep `budget_alert_emails` sensitive.
 - The region `us-east-2` is written in four places: both `backend.tf` files and both `aws_region` defaults. Change them together. The AWS account is a project from AWS's new sign-up experience: AWS fixed its home region to `us-east-2` and denies regional resources anywhere else, so never move resources to another region.
 - `.terraform.lock.hcl` is committed in both root modules. Change provider versions only in `versions.tf`, keep the two root modules on the same pins, then refresh both lock files for both platforms and commit them together.
 - CI installs Terraform `1.17.3` exactly; `required_version` is `~> 1.17` so a newer local Homebrew 1.x works. Raise both together.
@@ -211,4 +227,5 @@ In the Bruno desktop app (4.x), with the server running:
   00011-terraform-remote-state/spec.md   AI-00011, roadmap 01.10
   00012-github-oidc-role/spec.md    AI-00012, roadmap 01.10
   00013-compute-cost-comparison/spec.md   AI-00013, roadmap 01.11
+  00014-aws-budget-alerts/spec.md   AI-00014, FinOps FIN-01
 ```

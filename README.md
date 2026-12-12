@@ -213,7 +213,7 @@ All four should finish without errors. `uv run pytest` runs the automated tests 
 
 The infrastructure code has two parts, each with its own provider lock file:
 
-- `infrastructure/terraform/`: the platform's cloud infrastructure, in `us-east-2`, the only region the project's AWS account allows. Today it holds only the role the pipeline uses to sign in to AWS (see "Pipeline sign-in to AWS").
+- `infrastructure/terraform/`: the platform's cloud infrastructure, in `us-east-2`, the only region the project's AWS account allows. Today it holds the role the pipeline uses to sign in to AWS (see "Pipeline sign-in to AWS") and the account's budget (see "Budget alerts").
 - `infrastructure/terraform/state-store/`: the S3 bucket that holds the Terraform state of both parts (see "Terraform state").
 
 Check both from the repository root:
@@ -268,6 +268,27 @@ gh secret list
 ```
 
 To check a run, open the `aws-identity` job of the latest push to `main` in the Actions tab. "Show role" prints `corporate-ai-platform-github-actions`, and "Check role has no other access" confirms that the role cannot list buckets. The account ID appears only as `***`.
+
+## Budget alerts
+
+The AWS account has one monthly budget, `account-monthly-cost`, defined in `infrastructure/terraform/budgets.tf`. It is $10, the monthly ceiling approved in [ADR 0001](docs/adr/0001-platform-compute-and-networking.md), and it counts spend before credits and refunds, so the free plan credits do not hide anything. AWS emails an alert when the month's actual spend passes $5 and $10, and when its forecast for the month passes $10. Budgets and email alerts cost nothing.
+
+The addresses are personal data and this repository is public, so they live only in a local file that Git ignores. Create it once on your Mac, from the repository root, before any plan or apply:
+
+```bash
+echo 'budget_alert_emails = ["you@example.com"]' > infrastructure/terraform/alerts.auto.tfvars
+```
+
+Terraform reads it automatically and never prints the addresses. After the apply that adds an address, AWS asks that address to confirm by email. Confirm it right away: an alert that fires before then is lost, and AWS sends each alert only once a month. To change an address, edit the file. To change the amount, edit `limit_amount` in `budgets.tf`. Then plan and apply as in "Terraform state". Raise the amount only together with a new cost approval, to the sum of every approved monthly ceiling.
+
+To check the budget and its spend:
+
+```bash
+aws budgets describe-budget --account-id "$(aws sts get-caller-identity --query Account --output text)" \
+  --budget-name account-monthly-cost
+```
+
+An alert is a warning, not a limit: AWS keeps every resource running and billing. When one arrives, find the service that is spending in the billing console. If the forecast or the bill passes an approved ceiling, stop and reopen that decision before spending more. AWS refreshes the spend up to three times a day, so an alert can arrive hours after the spend, and the forecast alert needs several weeks of history before it can fire.
 
 ## Continuous integration
 
