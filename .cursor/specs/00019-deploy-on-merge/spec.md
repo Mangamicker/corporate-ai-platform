@@ -80,6 +80,8 @@ Apply from the Mac before pushing: the plan adds `deploy-platform-api` and repla
   - First automatic deploy: `de23270`'s push run (49054081970) passed all five jobs in about 2 minutes. `deploy` logged `de2327031f9c92dfabcfcaae85c631dddf2ab1a1 is the head of main.`, `The function corporate-ai-platform-api exists.`, `Lambda finished updating corporate-ai-platform-api to sha256:80a7b580...`, and `corporate-ai-platform-api runs sha256:80a7b580... from de23270...`. The pipeline role's `deploy-platform-api` was enough: nothing was denied. The deploy log holds no account ID
   - `describe-images` for `de23270` gives `sha256:80a7b5802db48c350c71e24b0a1eba2d740a7c06cb815e41eaf84ec796df1799`, and the function shows that `CodeSha256`, `Successful`, `Active`, 512 MB, and 35 s. The README's commit lookup prints `de2327031f9c92dfabcfcaae85c631dddf2ab1a1`. A plan from the Mac reports `No changes`
   - A signed `GET /health` returns `200` and `{"status":"ok"}` in 3.2 s, a cold start on the new image
+  - Bruno CLI 4.4.0 with `--env cloud` and the session: `6 (6 Passed)`, `12/12`, 3.4 s, against `de23270`
+  - Expiry previews with 7 images, `de23270` the newest and deployed: the applied rules expire nothing, because 7 is under 10 and the untagged image, pushed at 22:04:59 on 2026-12-11, is not yet a day old; spec 00016's pending check watches it expire. With rule 2 lowered to 3 in `--lifecycle-policy-text`, rule 2 expires only `c4baa83`, `expiry-check`, and `620cef9`, and keeps `9c3dd97`, `bc61229`, and the deployed `de23270`; the untagged image is left to rule 1
 
 ## Files
 
