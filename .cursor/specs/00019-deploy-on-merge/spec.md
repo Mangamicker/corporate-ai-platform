@@ -82,6 +82,8 @@ Apply from the Mac before pushing: the plan adds `deploy-platform-api` and repla
   - A signed `GET /health` returns `200` and `{"status":"ok"}` in 3.2 s, a cold start on the new image
   - Bruno CLI 4.4.0 with `--env cloud` and the session: `6 (6 Passed)`, `12/12`, 3.4 s, against `de23270`
   - Expiry previews with 7 images, `de23270` the newest and deployed: the applied rules expire nothing, because 7 is under 10 and the untagged image, pushed at 22:04:59 on 2026-12-11, is not yet a day old; spec 00016's pending check watches it expire. With rule 2 lowered to 3 in `--lifecycle-policy-text`, rule 2 expires only `c4baa83`, `expiry-check`, and `620cef9`, and keeps `9c3dd97`, `bc61229`, and the deployed `de23270`; the untagged image is left to rule 1
+  - Two quick pushes: `8680d74` at 21:14:28 and `d9b8964` at 21:15:31. Both runs (49055297676 and 49055395666) passed all five jobs. `8680d74`'s `deploy` started at 21:15:46, after `d9b8964` landed, logged `Not deployed: main moved to d9b89646...`, and skipped sign-in and every AWS step. `d9b8964`'s `deploy` switched the function to `sha256:15d519de...` at 21:17:13, and the commit lookup prints `d9b89646134b095d44877d656248a7e02bb0f6f3`
+  - Re-running `8680d74`'s `deploy` (attempt 2) logged `Not deployed` again; `CodeSha256` and `LastModified` stayed `15d519de...` and 02:17:13 UTC. A plan from the Mac still reports `No changes`
 
 ## Files
 
