@@ -3,6 +3,15 @@ opencollection: 1.0.0
 info:
   name: Corporate AI Platform
 
+request:
+  auth:
+    type: awsv4
+    accessKeyId: "{{awsAccessKeyId}}"
+    secretAccessKey: "{{awsSecretAccessKey}}"
+    sessionToken: "{{awsSessionToken}}"
+    service: execute-api
+    region: us-east-2
+
 extensions:
   bruno:
     presets:

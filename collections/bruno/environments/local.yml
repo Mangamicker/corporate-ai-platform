@@ -3,3 +3,12 @@ variables:
   - name: baseUrl
     value: http://127.0.0.1:8001
     description: Platform API running on this machine
+  - name: awsAccessKeyId
+    value: ""
+    description: Empty, so Bruno sends Local requests unsigned
+  - name: awsSecretAccessKey
+    value: ""
+    description: Empty, so Bruno sends Local requests unsigned
+  - name: awsSessionToken
+    value: ""
+    description: Empty, so Bruno sends Local requests unsigned

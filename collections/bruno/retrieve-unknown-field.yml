@@ -6,6 +6,7 @@ info:
 http:
   method: POST
   url: "{{baseUrl}}/v1/rag/retrieve"
+  auth: inherit
   body:
     type: json
     data: |-

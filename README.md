@@ -217,7 +217,31 @@ With the core profile running (see "Run with Compose"), from the repository root
 docker run --rm --network host -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim npx -y @usebruno/cli@4.4.0 run --env local
 ```
 
-This runs the Bruno command-line tool inside a Node container, so you do not need Node on your Mac. It sends every request in the collection, prints each test, and ends with a summary such as `6 (6 Passed)` and `12/12`. The first run downloads the Node image and the tool, which can take a few minutes.
+This runs the Bruno command-line tool inside a Node container, so you do not need Node on your Mac. It sends every request in the collection, prints each test, and ends with a summary such as `6 (6 Passed)` and `12/12`. The first run downloads the Node image and the tool, which can take a few minutes. It also prints `Required Auth Fields are not present` before each request: that is expected, because the `Local` environment sends requests unsigned (see below).
+
+### Run the collection against the cloud
+
+The `Cloud` environment points at the PROD entry point (see "PROD entry point") and signs every request with your AWS session. The collection's files hold no key: `environments/cloud.yml` reads the session's temporary keys from the environment of the process that runs Bruno. `environments/local.yml` sets them to empty values, so local requests go unsigned, on your Mac and in CI.
+
+From the command line, signed in as in "AWS CLI and sign-in", from the repository root:
+
+```bash
+( eval "$(aws configure export-credentials --profile aws-tech-learn --format env)"
+  docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+    -v "$PWD/collections/bruno:/collection" -w /collection node:24-slim \
+    npx -y @usebruno/cli@4.4.0 run --env cloud )
+```
+
+`aws configure export-credentials` puts your session's temporary keys in environment variables, and the parentheses run everything in a subshell, so the keys disappear when it ends. `-e NAME` without a value hands that variable to the container without writing the key on the command line. The run ends with `6 (6 Passed)` and `12/12`, the same as locally; the first request takes about 2 seconds when the function starts cold.
+
+In the desktop app, Bruno must start from a shell that holds the keys: an app opened from the Dock or Finder does not see them. Quit Bruno, then:
+
+```bash
+( eval "$(aws configure export-credentials --profile aws-tech-learn --format env)"
+  /Applications/Bruno.app/Contents/MacOS/Bruno >/dev/null 2>&1 & )
+```
+
+Select the `Cloud` environment and send a request or run the collection. The exported keys last at most about 15 minutes. When requests start getting `403` with `The security token included in the request is expired`, quit Bruno and start it the same way again.
 
 ## Checks
 
@@ -234,7 +258,7 @@ All four should finish without errors. `uv run pytest` runs the automated tests 
 
 The infrastructure code has two parts, each with its own provider lock file:
 
-- `infrastructure/terraform/`: the platform's cloud infrastructure, in `us-east-2`, the only region the project's AWS account allows. Today it holds the role the pipeline uses to sign in to AWS (see "Pipeline sign-in to AWS") and the account's budget (see "Budget alerts").
+- `infrastructure/terraform/`: the platform's cloud infrastructure, in `us-east-2`, the only region the project's AWS account allows. Today it holds the role the pipeline uses to sign in to AWS (see "Pipeline sign-in to AWS"), the image registry (see "Published images"), the PROD function and its entry point (see "PROD function" and "PROD entry point"), and the account's budget (see "Budget alerts").
 - `infrastructure/terraform/state-store/`: the S3 bucket that holds the Terraform state of both parts (see "Terraform state").
 
 Check both from the repository root:
@@ -319,7 +343,7 @@ The repository is persistent, like the state bucket: Terraform refuses to destro
 
 ## PROD function
 
-In PROD, the platform API runs as the Lambda function `corporate-ai-platform-api`, defined in `infrastructure/terraform/lambda.tf`, as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: the published image, 512 MB, x86_64, and a 35-second timeout, the 30-second run deadline plus time to close the response. Inside the function, the Lambda Web Adapter turns each invocation into an HTTP request to Uvicorn. The function has no address of its own yet: only someone signed in to the account can invoke it. Its role can only write its logs, which are kept for 30 days. Idle, it costs nothing; at a few thousand requests a month, about $0.02.
+In PROD, the platform API runs as the Lambda function `corporate-ai-platform-api`, defined in `infrastructure/terraform/lambda.tf`, as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: the published image, 512 MB, x86_64, and a 35-second timeout, the 30-second run deadline plus time to close the response. Inside the function, the Lambda Web Adapter turns each invocation into an HTTP request to Uvicorn. The function has no address of its own: callers reach it through the HTTPS entry point (see "PROD entry point"), and anyone signed in to the account can also invoke it directly, as below. Its role can only write its logs, which are kept for 30 days. Idle, it costs nothing; at a few thousand requests a month, about $0.02.
 
 The function runs one image, by its digest. `lambda.tf` names the commit and the digest at the top, so Git shows what PROD runs. To deploy another published commit, find its digest as in "Published images", set both values, and plan and apply as in "Terraform state". The plan fails if that commit was never published, if its image expired, or if its tag names a different digest. Never change the function's code with `aws lambda update-function-code`: the next apply puts the image from `lambda.tf` back. The expiry rule names the deployed commit too, because Lambda stops the function if its image disappears from the registry.
 
@@ -345,12 +369,53 @@ On a cold start, Uvicorn's startup and the adapter's own `GET /health` readiness
 The function holds no data. To remove it and stop its costs, plan and apply from your Mac:
 
 ```bash
-terraform -chdir=infrastructure/terraform apply -destroy \
+terraform -chdir=infrastructure/terraform apply -destroy -target=aws_api_gateway_rest_api.platform \
   -target=aws_lambda_function.platform_api -target=aws_iam_role.platform_api \
   -target=aws_cloudwatch_log_group.platform_api -target=aws_ecr_repository_policy.platform
 ```
 
-It destroys the function, its role and the role's policy, its logs, and the registry policy that lets Lambda pull the image. The registry, its images, the state bucket, and the budget stay. The next apply creates the function again, so to keep it removed, also delete `lambda.tf` and the "Keep the image the Lambda function runs" rule in `ecr.tf` in a commit.
+It destroys the entry point, which cannot work without the function (see "PROD entry point"), then the function, its role and the role's policy, its logs, and the registry policy that lets Lambda pull the image. The registry, its images, the state bucket, and the budget stay. The next apply creates everything again, so to keep it removed, also delete `api_gateway.tf`, `lambda.tf`, the `platform_api_url` output, `collections/bruno/environments/cloud.yml`, and the "Keep the image the Lambda function runs" rule in `ecr.tf` in a commit.
+
+## PROD entry point
+
+Callers reach the platform API over HTTPS at:
+
+```text
+https://yiibzq3c9i.execute-api.us-east-2.amazonaws.com/prod
+```
+
+This is an API Gateway REST API, `corporate-ai-platform-api`, defined in `infrastructure/terraform/api_gateway.tf`, as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides. It sends every path and method to the PROD function, so `/health`, `/v1/rag/retrieve`, and any route added later work with no change to the entry point. It costs nothing while idle, and about a cent a month at a few thousand requests. `terraform -chdir=infrastructure/terraform output -raw platform_api_url` prints the same address.
+
+Every request must be signed with AWS Signature Version 4 (SigV4): the caller signs it with its own short-lived AWS credentials, and API Gateway checks the signature with IAM, so there is no password or key to create or store. A request without a valid signature gets `403`, with `Missing Authentication Token` or `The security token included in the request is invalid`, and never reaches the function. `/health` still has no authentication inside the app, but in the cloud it needs a signature like everything else.
+
+Only one caller is allowed today: your `aws login` session, as `AccountFullAccessRole`. The API's resource policy refuses every other principal, even a role in this account whose own permissions would allow it, and no other account can call it. The pipeline gets access in increment 01.15 and banking-api in 01B.07: each is added to the resource policy's list and given `execute-api:Invoke` on this API in its own role.
+
+To send a signed request from the command line, signed in as in "AWS CLI and sign-in", from the repository root:
+
+```bash
+( eval "$(aws configure export-credentials --profile aws-tech-learn --format env)"
+  curl -s --aws-sigv4 "aws:amz:us-east-2:execute-api" \
+    --variable %AWS_ACCESS_KEY_ID --variable %AWS_SECRET_ACCESS_KEY --variable %AWS_SESSION_TOKEN \
+    --expand-user '{{AWS_ACCESS_KEY_ID}}:{{AWS_SECRET_ACCESS_KEY}}' \
+    --expand-header 'x-amz-security-token: {{AWS_SESSION_TOKEN}}' \
+    https://yiibzq3c9i.execute-api.us-east-2.amazonaws.com/prod/health; echo )
+```
+
+It prints `{"status":"ok"}`. As in "Run the collection against the cloud", the keys live only in the subshell. curl reads them from the environment with `--variable`, so they never appear on the command line; this needs curl 8.3 or later, and macOS ships 8.7. For the retrieve endpoint, add `-X POST -H 'Content-Type: application/json' -d '...'` with a body as in "Retrieve request", and change the path. To send the same request without a signature, drop every option but `-s`: it gets `403`.
+
+The connection between API Gateway and the function uses response streaming. A long answer from a later phase can then stream past the 29 seconds API Gateway allows for a response returned whole. Today's responses are short and arrive through the same path unchanged.
+
+The stage has a rate cap of 5 requests per second with a burst of 5, but AWS applies stage limits only as best-effort targets. In tests, it refused none of 30 requests sent at once, nor of 60 sent at about 12 a second. The ceiling that holds today is the account's Lambda concurrency limit, 10 requests running at once across all its functions: a request beyond it gets `500` from API Gateway and never reaches the app.
+
+In the API Gateway console, the Test tab of a method also works, for example `ANY /{proxy+}` with method `GET` and path `health`. Like a direct invoke of the function, it skips the signature and the rate cap.
+
+The entry point holds no data. To remove it and stop its costs, plan and apply from your Mac:
+
+```bash
+terraform -chdir=infrastructure/terraform apply -destroy -target=aws_api_gateway_rest_api.platform
+```
+
+It destroys the API with its stage, methods, and resource policy, and the function's two permissions for API Gateway. The function, the registry, the state bucket, and the budget stay. The next apply creates it again with a new address, so to keep it removed, delete `api_gateway.tf`, the `platform_api_url` output, and `collections/bruno/environments/cloud.yml` in a commit. A re-created API has a new address: update it here, in `AGENTS.md`, and in `cloud.yml` in the same commit.
 
 ## Budget alerts
 

@@ -1,0 +1,14 @@
+name: Cloud
+variables:
+  - name: baseUrl
+    value: https://yiibzq3c9i.execute-api.us-east-2.amazonaws.com/prod
+    description: Platform API in PROD, behind API Gateway; every request must be SigV4-signed
+  - name: awsAccessKeyId
+    value: "{{process.env.AWS_ACCESS_KEY_ID}}"
+    description: Session key, read from the environment of the process that runs Bruno
+  - name: awsSecretAccessKey
+    value: "{{process.env.AWS_SECRET_ACCESS_KEY}}"
+    description: Session secret, read from the environment of the process that runs Bruno
+  - name: awsSessionToken
+    value: "{{process.env.AWS_SESSION_TOKEN}}"
+    description: Session token, read from the environment of the process that runs Bruno
