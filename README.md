@@ -303,7 +303,7 @@ The copy becomes the latest version, and the replaced one stays in the history. 
 
 ## Pipeline sign-in to AWS
 
-The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role can only publish images (see "Published images") and switch the PROD function to a published image (see "PROD function"). Later steps add exactly what they need.
+The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role can only publish images (see "Published images"), switch the PROD function to a published image (see "PROD function"), and call the PROD API to smoke test it (see "Smoke test"). Later steps add exactly what they need.
 
 The provider and the role are defined in `infrastructure/terraform/github_oidc.tf` and applied from your Mac, as in "Terraform state". GitHub needs the role's ARN, which contains the account ID, so it is kept as the repository secret `AWS_ROLE_ARN` instead of in Git. GitHub masks secrets in its public logs. After an apply that creates or renames the role, store it without printing it:
 
@@ -390,7 +390,31 @@ terraform -chdir=infrastructure/terraform apply -destroy -target=aws_api_gateway
   -target=aws_cloudwatch_log_group.platform_api -target=aws_ecr_repository_policy.platform
 ```
 
-It destroys the entry point, which cannot work without the function (see "PROD entry point"), then the function, its role and the role's policy, its logs, and the registry policy that lets Lambda pull the image. The registry, its images, the state bucket, and the budget stay. The next apply creates everything again, so to keep it removed, also delete `api_gateway.tf`, `lambda.tf`, the `platform_api_url` output, `collections/bruno/environments/cloud.yml`, the `deploy` job in `.github/workflows/ci.yml`, and the `deploy-platform-api` policy in `github_oidc.tf` in a commit. Until that commit, every merge fails at "Check function exists".
+It destroys the entry point, which cannot work without the function (see "PROD entry point"), then the function, its role and the role's policy, its logs, and the registry policy that lets Lambda pull the image. The registry, its images, the state bucket, and the budget stay. The next apply creates everything again, so to keep it removed, also delete `api_gateway.tf`, `lambda.tf`, the `platform_api_url` output, `collections/bruno/environments/cloud.yml`, the `deploy` job in `.github/workflows/ci.yml`, and the `deploy-platform-api` and `call-platform-api` policies in `github_oidc.tf` in a commit. Until that commit, every merge fails at "Check function exists".
+
+## Smoke test
+
+Right after each deploy, the `deploy` job checks PROD the way a consumer would: it runs the request collection against the `Cloud` environment, over HTTPS through the entry point, signed with the pipeline's own session. Every request in the collection only reads, so the check changes nothing in PROD. It runs inside the same job, before any other deploy can start, so it checks the image that job just deployed. A run that did not deploy, because a newer commit had reached `main`, checks nothing, and pull requests never call PROD.
+
+When every request passes, the run's summary shows a "Smoke test" table under the deployed image: each request, its status, and its tests, ending with `6 of 6 requests passed, 12/12 tests.` The first request is usually a cold start of 2 to 3 seconds.
+
+When a request fails, the run stops there and turns red. To read it, open the `deploy` job of the run, then the "Smoke test PROD" step. It names the request, the status it got, and the failed test, for example:
+
+```text
+get-health (403 Forbidden) - 621 ms
+Tests
+   ✕ status is 200
+      expected 403 to equal 200
+   ✕ body reports ok
+      expected { Object (message) } to deeply equal { status: 'ok' }
+Bail: Stopping run, test failure in "Get health". Remaining 5 request(s) skipped.
+```
+
+The summary's table shows the same request with its status, and the rest as `skipped`. A `5xx` status usually means the new image does not start or answer in Lambda: read the function's logs (see "PROD function"). If PROD does not answer at all, API Gateway gives up after 29 seconds with `504`, so the step fails in about half a minute.
+
+A failed smoke test leaves PROD on the new image, because rollback comes in a later step. Fix forward: merge a fix, or a `git revert` of the commit that broke it. Either one publishes, deploys, and smoke tests a new image. Never switch the image from your Mac.
+
+To try the check from your Mac, run the collection against `Cloud` as in "Run the collection against the cloud". Without credentials, it shows exactly what a failure looks like: every request is unsigned, so `Get health` gets `403` and the run stops.
 
 ## PROD entry point
 
@@ -404,7 +428,7 @@ This is an API Gateway REST API, `corporate-ai-platform-api`, defined in `infras
 
 Every request must be signed with AWS Signature Version 4 (SigV4): the caller signs it with its own short-lived AWS credentials, and API Gateway checks the signature with IAM, so there is no password or key to create or store. A request without a valid signature gets `403`, with `Missing Authentication Token` or `The security token included in the request is invalid`, and never reaches the function. `/health` still has no authentication inside the app, but in the cloud it needs a signature like everything else.
 
-Only one caller is allowed today: your `aws login` session, as `AccountFullAccessRole`. The API's resource policy refuses every other principal, even a role in this account whose own permissions would allow it, and no other account can call it. The pipeline gets access in increment 01.15 and banking-api in 01B.07: each is added to the resource policy's list and given `execute-api:Invoke` on this API in its own role.
+Two callers are allowed today: your `aws login` session, as `AccountFullAccessRole`, and the pipeline's role, `corporate-ai-platform-github-actions`, which runs the smoke test after each deploy (see "Smoke test"). The API's resource policy refuses every other principal, even a role in this account whose own permissions would allow it, and no other account can call it. banking-api gets access in 01B.07 the same way the pipeline did: its role is added to the resource policy's list and given `execute-api:Invoke` on this API.
 
 To send a signed request from the command line, signed in as in "AWS CLI and sign-in", from the repository root:
 
@@ -431,7 +455,7 @@ The entry point holds no data. To remove it and stop its costs, plan and apply f
 terraform -chdir=infrastructure/terraform apply -destroy -target=aws_api_gateway_rest_api.platform
 ```
 
-It destroys the API with its stage, methods, and resource policy, and the function's two permissions for API Gateway. The function, the registry, the state bucket, and the budget stay. The next apply creates it again with a new address, so to keep it removed, delete `api_gateway.tf`, the `platform_api_url` output, and `collections/bruno/environments/cloud.yml` in a commit. A re-created API has a new address: update it here, in `AGENTS.md`, and in `cloud.yml` in the same commit.
+It destroys the API with its stage, methods, and resource policy, the function's two permissions for API Gateway, and the pipeline's permission to call the API. The function, the registry, the state bucket, and the budget stay. Until the entry point is back, every deploy fails its smoke test. The next apply creates it again with a new address, so to keep it removed, delete `api_gateway.tf`, the `platform_api_url` output, and `collections/bruno/environments/cloud.yml` in a commit. A re-created API has a new address: update it here, in `AGENTS.md`, and in `cloud.yml` in the same commit.
 
 ## Budget alerts
 
@@ -462,7 +486,7 @@ GitHub Actions runs five jobs on every push to `main`. Pull requests into `main`
 - `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above, and records the tested image's ID in the run's summary. On pushes to `main` it also hands the image to `publish`. If something fails, it prints the container logs. It always stops the profile at the end.
 - `terraform` runs the Terraform checks for both parts with Terraform 1.17.3. It never signs in to AWS.
 - `publish`, only on pushes to `main` and only after the other three pass, signs in to AWS with the role above and publishes the tested image (see "Published images").
-- `deploy`, after `publish`, switches the PROD function to the image `publish` just pushed, one run at a time and only for the latest commit on `main` (see "PROD function").
+- `deploy`, after `publish`, switches the PROD function to the image `publish` just pushed, one run at a time and only for the latest commit on `main` (see "PROD function"), then smoke tests PROD (see "Smoke test").
 
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 

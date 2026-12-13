@@ -22,7 +22,7 @@ data "aws_iam_policy_document" "platform_api_callers" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = [data.aws_iam_role.platform_engineer.arn]
+      values   = [data.aws_iam_role.platform_engineer.arn, aws_iam_role.github_actions.arn]
     }
   }
 }

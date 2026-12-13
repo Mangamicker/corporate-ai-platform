@@ -88,3 +88,18 @@ resource "aws_iam_role_policy" "github_actions_deploy" {
   role   = aws_iam_role.github_actions.id
   policy = data.aws_iam_policy_document.github_actions_deploy.json
 }
+
+data "aws_iam_policy_document" "github_actions_smoke" {
+  statement {
+    sid       = "CallPlatformApi"
+    effect    = "Allow"
+    actions   = ["execute-api:Invoke"]
+    resources = ["${aws_api_gateway_rest_api.platform.execution_arn}/${local.platform_api_stage_name}/*/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "github_actions_smoke" {
+  name   = "call-platform-api"
+  role   = aws_iam_role.github_actions.id
+  policy = data.aws_iam_policy_document.github_actions_smoke.json
+}

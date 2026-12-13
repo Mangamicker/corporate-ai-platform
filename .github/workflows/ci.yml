@@ -323,3 +323,39 @@ jobs:
             echo "| Status | $status |"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "$FUNCTION_NAME runs $IMAGE_DIGEST from $GITHUB_SHA."
+
+      - name: Checkout
+        if: steps.head.outputs.current == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The session keys pass to the container by name only, and the report skips every header.
+      - name: Smoke test PROD
+        if: steps.head.outputs.current == 'true'
+        timeout-minutes: 3
+        run: >-
+          docker run --rm
+          -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN
+          -v "$PWD/collections/bruno:/collection" -v "$RUNNER_TEMP:/reports" -w /collection
+          node:24-slim npx -y @usebruno/cli@4.4.0 run --env cloud --bail
+          --reporter-json /reports/smoke.json --reporter-skip-all-headers
+
+      - name: Record smoke test
+        if: always() && steps.head.outputs.current == 'true'
+        run: |
+          report="$RUNNER_TEMP/smoke.json"
+          if [ ! -f "$report" ]; then
+            echo "The smoke test wrote no report."
+            exit 0
+          fi
+          {
+            echo "### Smoke test"
+            echo
+            echo "| Request | Status | Tests passed |"
+            echo "| --- | --- | --- |"
+            jq -r '.[0].results[] | (.testResults // []) as $t
+              | "| \(.name) | \(.response.status // .error // "no response") | \([$t[] | select(.status == "pass")] | length)/\($t | length) |"' "$report"
+            echo
+            jq -r '.[0].summary | "\(.passedRequests) of \(.totalRequests) requests passed, \(.passedTests)/\(.totalTests) tests."' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
