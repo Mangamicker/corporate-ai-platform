@@ -1,8 +1,4 @@
 locals {
-  # The image PROD runs. Change both together, to a commit the publish job listed, to deploy it.
-  platform_image_commit = "620cef9ee05589185c6159508d09dc8efbf2e00f"
-  platform_image_digest = "sha256:91213e28b215969541d1fe7f9f0f7815b8dfe231f2b3736b32ac1d8aaf900b1a"
-
   platform_api_function_name = "corporate-ai-platform-api"
   platform_api_function_arn  = "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.platform_api_function_name}"
 }
@@ -11,14 +7,7 @@ data "aws_caller_identity" "current" {}
 
 data "aws_ecr_image" "platform" {
   repository_name = aws_ecr_repository.platform.name
-  image_tag       = local.platform_image_commit
-
-  lifecycle {
-    postcondition {
-      condition     = self.image_digest == local.platform_image_digest
-      error_message = "The commit's published image has a different digest than local.platform_image_digest."
-    }
-  }
+  most_recent     = true
 }
 
 resource "aws_cloudwatch_log_group" "platform_api" {
@@ -89,6 +78,7 @@ resource "aws_lambda_function" "platform_api" {
   description   = "Corporate AI platform API: FastAPI behind Lambda Web Adapter."
   role          = aws_iam_role.platform_api.arn
   package_type  = "Image"
+  # Used only when Terraform creates the function; afterwards the deploy job in CI sets the image.
   image_uri     = "${aws_ecr_repository.platform.repository_url}@${data.aws_ecr_image.platform.image_digest}"
   architectures = ["x86_64"]
   memory_size   = 512
@@ -99,6 +89,10 @@ resource "aws_lambda_function" "platform_api" {
   logging_config {
     log_format = "Text"
     log_group  = aws_cloudwatch_log_group.platform_api.name
+  }
+
+  lifecycle {
+    ignore_changes = [image_uri]
   }
 
   depends_on = [

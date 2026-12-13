@@ -19,7 +19,7 @@ resource "aws_ecr_repository" "platform" {
 resource "aws_ecr_lifecycle_policy" "platform" {
   repository = aws_ecr_repository.platform.name
 
-  # The deployed image plus 9 others, about 51 MB each, stay under the 0.5 GB that ADR 0001 prices.
+  # 10 images of about 51 MB stay under the 0.5 GB that ADR 0001 prices. Every deploy runs the newest image, so the deployed one is among them.
   policy = jsonencode({
     rules = [
       {
@@ -34,24 +34,12 @@ resource "aws_ecr_lifecycle_policy" "platform" {
         action = { type = "expire" }
       },
       {
-        # Lambda fails the function if its image disappears. Only one image has this tag, so it never expires.
         rulePriority = 2
-        description  = "Keep the image the Lambda function runs"
-        selection = {
-          tagStatus      = "tagged"
-          tagPatternList = [local.platform_image_commit]
-          countType      = "imageCountMoreThan"
-          countNumber    = 1
-        }
-        action = { type = "expire" }
-      },
-      {
-        rulePriority = 3
-        description  = "Keep the 9 most recent other images"
+        description  = "Keep the 10 most recent images"
         selection = {
           tagStatus   = "any"
           countType   = "imageCountMoreThan"
-          countNumber = 9
+          countNumber = 10
         }
         action = { type = "expire" }
       },

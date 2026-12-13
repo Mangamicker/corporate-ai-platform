@@ -65,3 +65,26 @@ resource "aws_iam_role_policy" "github_actions_publish" {
   role   = aws_iam_role.github_actions.id
   policy = data.aws_iam_policy_document.github_actions_publish.json
 }
+
+data "aws_iam_policy_document" "github_actions_deploy" {
+  statement {
+    sid       = "UpdatePlatformApiImage"
+    effect    = "Allow"
+    actions   = ["lambda:UpdateFunctionCode", "lambda:GetFunctionConfiguration"]
+    resources = [local.platform_api_function_arn]
+  }
+
+  # The identity that sets a function's image must be able to read it, even when the repository policy lets Lambda pull.
+  statement {
+    sid       = "ReadPlatformImageForLambda"
+    effect    = "Allow"
+    actions   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+    resources = [aws_ecr_repository.platform.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "github_actions_deploy" {
+  name   = "deploy-platform-api"
+  role   = aws_iam_role.github_actions.id
+  policy = data.aws_iam_policy_document.github_actions_deploy.json
+}

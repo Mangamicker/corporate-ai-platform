@@ -126,6 +126,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       id-token: write
+    outputs:
+      digest: ${{ steps.published.outputs.digest }}
     env:
       ECR_REPOSITORY: corporate-ai-platform
       IMAGE_TAG: ${{ github.sha }}
@@ -173,6 +175,7 @@ jobs:
           docker push "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
       - name: Record published image
+        id: published
         run: |
           details=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$IMAGE_TAG" \
             --query 'imageDetails[0].{digest: imageDigest, mediaType: imageManifestMediaType, size: imageSizeInBytes}' --output json)
@@ -193,6 +196,7 @@ jobs:
             echo "The published config $config is not the tested image $TESTED_IMAGE_ID."
             exit 1
           fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           {
             echo "### Published image"
             echo
@@ -221,3 +225,101 @@ jobs:
           if [ -n "${REGISTRY:-}" ]; then
             docker logout "$REGISTRY"
           fi
+
+  deploy:
+    needs: [publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # One deploy at a time across runs, so the head check below and the update cannot interleave with another run's.
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      FUNCTION_NAME: corporate-ai-platform-api
+      ECR_REPOSITORY: corporate-ai-platform
+      IMAGE_DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - name: Check commit is head of main
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+            echo "$GITHUB_SHA is the head of main."
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Deployment"
+              echo
+              echo "Not deployed: main moved to \`$head\`, whose run deploys it."
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Sign in to AWS
+        if: steps.head.outputs.current == 'true'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-2
+          role-duration-seconds: 900
+          role-session-name: github-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Check function exists
+        if: steps.head.outputs.current == 'true'
+        run: |
+          if ! error=$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" --query FunctionName --output text 2>&1 > /dev/null); then
+            if grep -q ResourceNotFoundException <<< "$error"; then
+              echo "The function $FUNCTION_NAME does not exist. The pipeline never creates it: create it with Terraform from the Mac."
+            else
+              echo "$error"
+            fi
+            exit 1
+          fi
+          echo "The function $FUNCTION_NAME exists."
+
+      # The image URI holds the account ID, which the sign-in step masks in the logs.
+      - name: Deploy image
+        if: steps.head.outputs.current == 'true'
+        run: |
+          image="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-2.amazonaws.com/$ECR_REPOSITORY@$IMAGE_DIGEST"
+          aws lambda update-function-code --function-name "$FUNCTION_NAME" --image-uri "$image" > /dev/null
+          if ! aws lambda wait function-updated --function-name "$FUNCTION_NAME"; then
+            aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+              --query '[LastUpdateStatus, LastUpdateStatusReason]' --output text
+            exit 1
+          fi
+          echo "Lambda finished updating $FUNCTION_NAME to $IMAGE_DIGEST."
+
+      - name: Record deployed image
+        if: steps.head.outputs.current == 'true'
+        run: |
+          config=$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+            --query '{sha: CodeSha256, status: LastUpdateStatus, reason: LastUpdateStatusReason}' --output json)
+          sha=$(jq -r .sha <<< "$config")
+          status=$(jq -r .status <<< "$config")
+          if [ "sha256:$sha" != "$IMAGE_DIGEST" ]; then
+            echo "The function runs sha256:$sha, not the published $IMAGE_DIGEST."
+            exit 1
+          fi
+          if [ "$status" != "Successful" ]; then
+            echo "The last update is $status: $(jq -r .reason <<< "$config")"
+            exit 1
+          fi
+          {
+            echo "### Deployed image"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Digest | \`$IMAGE_DIGEST\` |"
+            echo "| Function | \`$FUNCTION_NAME\` |"
+            echo "| Status | $status |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$FUNCTION_NAME runs $IMAGE_DIGEST from $GITHUB_SHA."

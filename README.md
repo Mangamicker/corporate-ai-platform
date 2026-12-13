@@ -303,7 +303,7 @@ The copy becomes the latest version, and the replaced one stays in the history. 
 
 ## Pipeline sign-in to AWS
 
-The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role can only publish images (see "Published images"). Later steps, such as deploying, add exactly what they need.
+The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role can only publish images (see "Published images") and switch the PROD function to a published image (see "PROD function"). Later steps add exactly what they need.
 
 The provider and the role are defined in `infrastructure/terraform/github_oidc.tf` and applied from your Mac, as in "Terraform state". GitHub needs the role's ARN, which contains the account ID, so it is kept as the repository secret `AWS_ROLE_ARN` instead of in Git. GitHub masks secrets in its public logs. After an apply that creates or renames the role, store it without printing it:
 
@@ -331,7 +331,7 @@ aws ecr describe-images --repository-name corporate-ai-platform \
 
 The pipeline's role can sign in to the registry, push to this repository, and read this repository's images. It cannot delete an image, change the repository or its rules, push to another repository, or read any other AWS resource.
 
-Old images expire automatically. ECR never expires the image the PROD function runs (see "PROD function"), keeps the 9 most recent other images, and removes untagged images, such as leftovers from a failed push, a day after they arrive. It applies the rule within a day after an image qualifies. Ten images stay under the 0.5 GB that ADR 0001 prices, about $0.05 a month. To check the rule and the images:
+Old images expire automatically. ECR keeps the 10 most recent images and removes untagged images, such as leftovers from a failed push, a day after they arrive. Every merge deploys the newest image (see "PROD function"), so the one PROD runs is always among the 10 kept; it could expire only after 10 published commits in a row failed to deploy. ECR applies the rule within a day after an image qualifies. Ten images stay under the 0.5 GB that ADR 0001 prices, about $0.05 a month. To check the rule and the images:
 
 ```bash
 aws ecr get-lifecycle-policy --repository-name corporate-ai-platform --query lifecyclePolicyText --output text
@@ -345,7 +345,23 @@ The repository is persistent, like the state bucket: Terraform refuses to destro
 
 In PROD, the platform API runs as the Lambda function `corporate-ai-platform-api`, defined in `infrastructure/terraform/lambda.tf`, as [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) decides: the published image, 512 MB, x86_64, and a 35-second timeout, the 30-second run deadline plus time to close the response. Inside the function, the Lambda Web Adapter turns each invocation into an HTTP request to Uvicorn. The function has no address of its own: callers reach it through the HTTPS entry point (see "PROD entry point"), and anyone signed in to the account can also invoke it directly, as below. Its role can only write its logs, which are kept for 30 days. Idle, it costs nothing; at a few thousand requests a month, about $0.02.
 
-The function runs one image, by its digest. `lambda.tf` names the commit and the digest at the top, so Git shows what PROD runs. To deploy another published commit, find its digest as in "Published images", set both values, and plan and apply as in "Terraform state". The plan fails if that commit was never published, if its image expired, or if its tag names a different digest. Never change the function's code with `aws lambda update-function-code`: the next apply puts the image from `lambda.tf` back. The expiry rule names the deployed commit too, because Lambda stops the function if its image disappears from the registry.
+The function runs one image, by its digest, and every merge to `main` deploys it. After `publish`, the `deploy` job switches the function to the digest that run just published, waits until Lambda reports the update as successful, and checks that the function runs that digest. The run's summary then shows the deployed commit and digest. Nothing else changes: the pipeline never runs Terraform, so the function's memory, timeout, role, logs, and entry point stay as `lambda.tf` and `api_gateway.tf` define them.
+
+Merges deploy in order. Only one `deploy` runs at a time, and each one deploys only if its commit is still the latest on `main`. Otherwise its summary says "Not deployed", because the newer commit's run deploys. Re-running an older run therefore never puts an older image back. If the newer commit then fails its checks, PROD stays on the last deployed commit until the next merge passes. A `deploy` shown as cancelled means a newer one was queued behind it.
+
+Terraform still defines the function and applies every setting from your Mac, but ignores which image it runs, so a plan after an automatic deploy prints `No changes`. If Terraform has to create the function again, it uses the newest published image. Never change the image from your Mac with `aws lambda update-function-code`: deploying an earlier image is a rollback, which comes in a later step. A Terraform apply that changes the function while a `deploy` runs can fail with `ResourceConflictException`; apply again once the run finishes.
+
+To find which commit PROD runs, signed in as in "AWS CLI and sign-in":
+
+```bash
+aws ecr describe-images --repository-name corporate-ai-platform \
+  --image-ids imageDigest="sha256:$(aws lambda get-function-configuration --function-name corporate-ai-platform-api --query CodeSha256 --output text)" \
+  --query 'imageDetails[0].imageTags[0]' --output text
+```
+
+It prints the full commit SHA. `CodeSha256` is the deployed digest without its `sha256:` prefix.
+
+If the function does not exist, for example because you removed it to stop its costs, `deploy` fails at "Check function exists" with `The function corporate-ai-platform-api does not exist`. The pipeline's role cannot create a function, so nothing is created. Bring it back by applying from your Mac, or remove the `deploy` job as below.
 
 To invoke it with the synthetic events in `infrastructure/lambda/events/`, signed in as in "AWS CLI and sign-in":
 
@@ -374,7 +390,7 @@ terraform -chdir=infrastructure/terraform apply -destroy -target=aws_api_gateway
   -target=aws_cloudwatch_log_group.platform_api -target=aws_ecr_repository_policy.platform
 ```
 
-It destroys the entry point, which cannot work without the function (see "PROD entry point"), then the function, its role and the role's policy, its logs, and the registry policy that lets Lambda pull the image. The registry, its images, the state bucket, and the budget stay. The next apply creates everything again, so to keep it removed, also delete `api_gateway.tf`, `lambda.tf`, the `platform_api_url` output, `collections/bruno/environments/cloud.yml`, and the "Keep the image the Lambda function runs" rule in `ecr.tf` in a commit.
+It destroys the entry point, which cannot work without the function (see "PROD entry point"), then the function, its role and the role's policy, its logs, and the registry policy that lets Lambda pull the image. The registry, its images, the state bucket, and the budget stay. The next apply creates everything again, so to keep it removed, also delete `api_gateway.tf`, `lambda.tf`, the `platform_api_url` output, `collections/bruno/environments/cloud.yml`, the `deploy` job in `.github/workflows/ci.yml`, and the `deploy-platform-api` policy in `github_oidc.tf` in a commit. Until that commit, every merge fails at "Check function exists".
 
 ## PROD entry point
 
@@ -440,12 +456,13 @@ An alert is a warning, not a limit: AWS keeps every resource running and billing
 
 ## Continuous integration
 
-GitHub Actions runs four jobs on every push to `main`. Pull requests into `main` run the first three:
+GitHub Actions runs five jobs on every push to `main`. Pull requests into `main` run the first three:
 
 - `checks` runs the same four checks, after installing from `uv.lock`.
 - `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above, and records the tested image's ID in the run's summary. On pushes to `main` it also hands the image to `publish`. If something fails, it prints the container logs. It always stops the profile at the end.
 - `terraform` runs the Terraform checks for both parts with Terraform 1.17.3. It never signs in to AWS.
 - `publish`, only on pushes to `main` and only after the other three pass, signs in to AWS with the role above and publishes the tested image (see "Published images").
+- `deploy`, after `publish`, switches the PROD function to the image `publish` just pushed, one run at a time and only for the latest commit on `main` (see "PROD function").
 
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 
