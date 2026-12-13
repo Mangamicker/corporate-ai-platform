@@ -31,7 +31,7 @@ COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1df
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     AWS_LWA_INVOKE_MODE=response_stream \
-    AWS_LWA_PORT=8002 \
+    AWS_LWA_PORT=8001 \
     AWS_LWA_READINESS_CHECK_PATH=/health
 
 USER 10001
