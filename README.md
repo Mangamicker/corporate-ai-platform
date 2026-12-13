@@ -303,7 +303,7 @@ The copy becomes the latest version, and the replaced one stays in the history. 
 
 ## Pipeline sign-in to AWS
 
-The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role can only publish images (see "Published images"), switch the PROD function to a published image (see "PROD function"), and call the PROD API to smoke test it (see "Smoke test"). Later steps add exactly what they need.
+The pipeline signs in to AWS without any stored key, through GitHub OIDC. On each run, GitHub gives the workflow a short-lived signed token that says which repository, branch, and event it comes from. AWS trusts GitHub as an identity provider and lets one role, `corporate-ai-platform-github-actions`, be assumed only with a token from this repository on a push to `main`. A pull request, another branch, a fork, or another repository is refused. The role can only publish and tag images (see "Published images"), switch the PROD function to a published image (see "PROD function"), call the PROD API to smoke test it (see "Smoke test"), and switch the function back when that fails (see "Rollback"). Later steps add exactly what they need.
 
 The provider and the role are defined in `infrastructure/terraform/github_oidc.tf` and applied from your Mac, as in "Terraform state". GitHub needs the role's ARN, which contains the account ID, so it is kept as the repository secret `AWS_ROLE_ARN` instead of in Git. GitHub masks secrets in its public logs. After an apply that creates or renames the role, store it without printing it:
 
@@ -329,14 +329,16 @@ aws ecr describe-images --repository-name corporate-ai-platform \
 
 `<commit>` can be any name Git understands, such as `HEAD` or a short SHA. `git rev-parse` turns it into the full SHA of the tag. An error saying the image does not exist means that commit was not published, or that its image has expired.
 
-The pipeline's role can sign in to the registry, push to this repository, and read this repository's images. It cannot delete an image, change the repository or its rules, push to another repository, or read any other AWS resource.
+The pipeline's role can sign in to the registry, push to this repository, add tags, and read this repository's images. It cannot delete an image, change the repository or its rules, push to another repository, or read any other AWS resource.
 
-Old images expire automatically. ECR keeps the 10 most recent images and removes untagged images, such as leftovers from a failed push, a day after they arrive. Every merge deploys the newest image (see "PROD function"), so the one PROD runs is always among the 10 kept; it could expire only after 10 published commits in a row failed to deploy. ECR applies the rule within a day after an image qualifies. Ten images stay under the 0.5 GB that ADR 0001 prices, about $0.05 a month. To check the rule and the images:
+Once an image passes its smoke test in PROD (see "Smoke test"), `deploy` gives it a second tag, `prod-` followed by the commit SHA. Like every tag, it never moves. So an image tagged `prod-...` has worked in PROD, and the newest of them is the image PROD runs, and the one a rollback returns to (see "Rollback").
+
+Old images expire automatically, by three rules. ECR removes untagged images, such as leftovers from a failed push, a day after they arrive. It always keeps the newest image tagged `prod-...`, even when it is older than every other kept image, and expires older `prod-...` images. It also keeps the 9 most recent images. So the image PROD runs is never expired, even after many failed deploys, and the registry holds at most 10 images, under the 0.5 GB that ADR 0001 prices, about $0.05 a month. ECR applies the rules within a day after an image qualifies. To check the rules and the images:
 
 ```bash
 aws ecr get-lifecycle-policy --repository-name corporate-ai-platform --query lifecyclePolicyText --output text
 aws ecr describe-images --repository-name corporate-ai-platform \
-  --query 'sort_by(imageDetails,&imagePushedAt)[].[imageTags[0],imageDigest,imageSizeInBytes,imagePushedAt]' --output table
+  --query 'sort_by(imageDetails,&imagePushedAt)[].[join(`,`, imageTags || [`untagged`]),imageDigest,imageSizeInBytes,imagePushedAt]' --output table
 ```
 
 The repository is persistent, like the state bucket: Terraform refuses to destroy it, and AWS refuses to delete it while it holds images. It is applied from your Mac, as in "Terraform state".
@@ -349,17 +351,17 @@ The function runs one image, by its digest, and every merge to `main` deploys it
 
 Merges deploy in order. Only one `deploy` runs at a time, and each one deploys only if its commit is still the latest on `main`. Otherwise its summary says "Not deployed", because the newer commit's run deploys. Re-running an older run therefore never puts an older image back. If the newer commit then fails its checks, PROD stays on the last deployed commit until the next merge passes. A `deploy` shown as cancelled means a newer one was queued behind it.
 
-Terraform still defines the function and applies every setting from your Mac, but ignores which image it runs, so a plan after an automatic deploy prints `No changes`. If Terraform has to create the function again, it uses the newest published image. Never change the image from your Mac with `aws lambda update-function-code`: deploying an earlier image is a rollback, which comes in a later step. A Terraform apply that changes the function while a `deploy` runs can fail with `ResourceConflictException`; apply again once the run finishes.
+Terraform still defines the function and applies every setting from your Mac, but ignores which image it runs, so a plan after an automatic deploy prints `No changes`. If Terraform has to create the function again, it uses the newest published image. Never change the image from your Mac with `aws lambda update-function-code`: only `deploy` changes it, to its own image or, when that fails, back to the one before (see "Rollback"). A Terraform apply that changes the function while a `deploy` runs can fail with `ResourceConflictException`; apply again once the run finishes.
 
 To find which commit PROD runs, signed in as in "AWS CLI and sign-in":
 
 ```bash
 aws ecr describe-images --repository-name corporate-ai-platform \
   --image-ids imageDigest="sha256:$(aws lambda get-function-configuration --function-name corporate-ai-platform-api --query CodeSha256 --output text)" \
-  --query 'imageDetails[0].imageTags[0]' --output text
+  --query 'imageDetails[0].imageTags[?!starts_with(@, `prod-`)] | [0]' --output text
 ```
 
-It prints the full commit SHA. `CodeSha256` is the deployed digest without its `sha256:` prefix.
+It prints the full commit SHA. `CodeSha256` is the deployed digest without its `sha256:` prefix. The query skips the image's `prod-...` tag, if it has one.
 
 If the function does not exist, for example because you removed it to stop its costs, `deploy` fails at "Check function exists" with `The function corporate-ai-platform-api does not exist`. The pipeline's role cannot create a function, so nothing is created. Bring it back by applying from your Mac, or remove the `deploy` job as below.
 
@@ -412,9 +414,24 @@ Bail: Stopping run, test failure in "Get health". Remaining 5 request(s) skipped
 
 The summary's table shows the same request with its status, and the rest as `skipped`. A `5xx` status usually means the new image does not start or answer in Lambda: read the function's logs (see "PROD function"). If PROD does not answer at all, API Gateway gives up after 29 seconds with `504`, so the step fails in about half a minute.
 
-A failed smoke test leaves PROD on the new image, because rollback comes in a later step. Fix forward: merge a fix, or a `git revert` of the commit that broke it. Either one publishes, deploys, and smoke tests a new image. Never switch the image from your Mac.
+A failed smoke test puts PROD back on the image it ran before (see "Rollback"). When every request passes, `deploy` tags the image `prod-...` (see "Published images").
 
 To try the check from your Mac, run the collection against `Cloud` as in "Run the collection against the cloud". Without credentials, it shows exactly what a failure looks like: every request is unsigned, so `Get health` gets `403` and the run stops.
+
+## Rollback
+
+When a deploy or its smoke test fails, the same `deploy` job puts PROD back on the image it ran before. Before switching, the job records which image the function runs and its commit; the log shows it as `corporate-ai-platform-api runs sha256:... from <commit> before this deploy.` If "Deploy image", "Record deployed image", or "Smoke test PROD" then fails, the "Roll back" step switches the function back to that digest, waits until Lambda reports the update as successful, and checks it. "Smoke test after rollback" then runs the collection again against the restored image.
+
+The run stays red, so the broken commit stays visible. Its summary shows a "Rollback" table with the removed commit and digest and the restored commit and digest, then a "Smoke test" table for the failed check and a "Smoke test after rollback" table for the second one. PROD now runs an older commit than `main`; the commit lookup in "PROD function" prints it. Fix forward: merge a fix, or a `git revert` of the commit that broke it. That merge deploys and smoke tests its own image as usual. A merge waiting behind the rollback starts only after it ends, so the rollback never replaces a newer image.
+
+Read the second table to tell where the problem is:
+
+- It passes: the new image was the problem, and PROD answers again. Read the failed request in "Smoke test PROD" and the function's logs (see "PROD function").
+- It fails too, and "Smoke test after rollback" ends with `Rolling back did not fix PROD`: the cause is outside the image, such as the entry point, its resource policy, or the pipeline's permissions. PROD keeps the restored image. Check "PROD entry point" from your Mac.
+
+The job does not roll back, and says why, in two cases. `already ran sha256:... before this run, so there is no earlier image to restore` means the run re-deployed the image PROD already ran, for example on a re-run. `Cannot roll back: sha256:... is no longer in the registry` means the earlier image expired. In both cases PROD keeps the new image: fix forward.
+
+A failure before the image changes, such as "Check function exists", changes nothing and rolls nothing back. A failure in "Tag image as passed in PROD" turns the run red, but the image passed its smoke test, so PROD keeps it. Re-run the job to tag it. Never cancel a running `deploy`: a cancelled job skips its rollback. If one is cancelled after "Deploy image", re-run it or merge again. Never switch the image from your Mac.
 
 ## PROD entry point
 
@@ -486,7 +503,7 @@ GitHub Actions runs five jobs on every push to `main`. Pull requests into `main`
 - `container` starts the core profile, which builds the image and waits until it is healthy, then runs the collection from the command line as above, and records the tested image's ID in the run's summary. On pushes to `main` it also hands the image to `publish`. If something fails, it prints the container logs. It always stops the profile at the end.
 - `terraform` runs the Terraform checks for both parts with Terraform 1.17.3. It never signs in to AWS.
 - `publish`, only on pushes to `main` and only after the other three pass, signs in to AWS with the role above and publishes the tested image (see "Published images").
-- `deploy`, after `publish`, switches the PROD function to the image `publish` just pushed, one run at a time and only for the latest commit on `main` (see "PROD function"), then smoke tests PROD (see "Smoke test").
+- `deploy`, after `publish`, switches the PROD function to the image `publish` just pushed, one run at a time and only for the latest commit on `main` (see "PROD function"), then smoke tests PROD (see "Smoke test"). If either fails, it puts back the image PROD ran before and smoke tests it again (see "Rollback").
 
 If any step fails, the run fails and names the step; a failing test or request is named in its log.
 

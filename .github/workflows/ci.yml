@@ -230,7 +230,8 @@ jobs:
     needs: [publish]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # A slow deploy, a rollback, and two smoke tests must fit, because a job that times out skips its rollback.
+    timeout-minutes: 20
     # One deploy at a time across runs, so the head check below and the update cannot interleave with another run's.
     concurrency:
       group: deploy-prod
@@ -267,7 +268,7 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-2
-          role-duration-seconds: 900
+          role-duration-seconds: 1800
           role-session-name: github-${{ github.run_id }}
           mask-aws-account-id: true
 
@@ -284,8 +285,33 @@ jobs:
           fi
           echo "The function $FUNCTION_NAME exists."
 
+      - name: Record previous image
+        id: previous
+        if: steps.head.outputs.current == 'true'
+        run: |
+          digest="sha256:$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" --query CodeSha256 --output text)"
+          if tags=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$digest" \
+            --query 'imageDetails[0].imageTags' --output json 2>&1); then
+            commit=$(jq -r '[(. // [])[] | select(test("^[0-9a-f]{40}$"))][0] // "untagged"' <<< "$tags")
+          elif grep -q ImageNotFoundException <<< "$tags"; then
+            commit="not in the registry"
+          else
+            echo "$tags"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "$FUNCTION_NAME runs $digest from $commit before this deploy."
+
+      - name: Checkout
+        if: steps.head.outputs.current == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       # The image URI holds the account ID, which the sign-in step masks in the logs.
       - name: Deploy image
+        id: deploy
         if: steps.head.outputs.current == 'true'
         run: |
           image="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-2.amazonaws.com/$ECR_REPOSITORY@$IMAGE_DIGEST"
@@ -298,6 +324,7 @@ jobs:
           echo "Lambda finished updating $FUNCTION_NAME to $IMAGE_DIGEST."
 
       - name: Record deployed image
+        id: deployed
         if: steps.head.outputs.current == 'true'
         run: |
           config=$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
@@ -324,14 +351,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "$FUNCTION_NAME runs $IMAGE_DIGEST from $GITHUB_SHA."
 
-      - name: Checkout
-        if: steps.head.outputs.current == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       # The session keys pass to the container by name only, and the report skips every header.
       - name: Smoke test PROD
+        id: smoke
         if: steps.head.outputs.current == 'true'
         timeout-minutes: 3
         run: >-
@@ -341,21 +363,110 @@ jobs:
           node:24-slim npx -y @usebruno/cli@4.4.0 run --env cloud --bail
           --reporter-json /reports/smoke.json --reporter-skip-all-headers
 
-      - name: Record smoke test
-        if: always() && steps.head.outputs.current == 'true'
+      # Tags are immutable, so prod-<commit> never moves; the expiry rule keeps the newest image that has one.
+      - name: Tag image as passed in PROD
+        if: steps.head.outputs.current == 'true'
         run: |
-          report="$RUNNER_TEMP/smoke.json"
-          if [ ! -f "$report" ]; then
-            echo "The smoke test wrote no report."
-            exit 0
+          image=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$IMAGE_DIGEST" \
+            --accepted-media-types application/vnd.docker.distribution.manifest.v2+json application/vnd.oci.image.manifest.v1+json \
+            --query 'images[0].{manifest: imageManifest, mediaType: imageManifestMediaType}' --output json)
+          if ! error=$(aws ecr put-image --repository-name "$ECR_REPOSITORY" --image-tag "prod-$GITHUB_SHA" \
+            --image-digest "$IMAGE_DIGEST" --image-manifest "$(jq -r .manifest <<< "$image")" \
+            --image-manifest-media-type "$(jq -r .mediaType <<< "$image")" 2>&1 > /dev/null); then
+            if ! grep -q ImageAlreadyExistsException <<< "$error"; then
+              echo "$error"
+              exit 1
+            fi
+          fi
+          echo "Tagged $IMAGE_DIGEST as prod-$GITHUB_SHA."
+
+      # The image URI holds the account ID, which the sign-in step masks in the logs.
+      - name: Roll back
+        id: rollback
+        if: >-
+          failure() && steps.previous.outcome == 'success'
+          && (steps.deploy.outcome == 'failure' || steps.deployed.outcome == 'failure' || steps.smoke.outcome == 'failure')
+        timeout-minutes: 6
+        env:
+          PREVIOUS_DIGEST: ${{ steps.previous.outputs.digest }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+        run: |
+          if [ "$PREVIOUS_DIGEST" = "$IMAGE_DIGEST" ]; then
+            echo "$FUNCTION_NAME already ran $IMAGE_DIGEST before this run, so there is no earlier image to restore."
+            exit 1
+          fi
+          if ! error=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$PREVIOUS_DIGEST" 2>&1 > /dev/null); then
+            if grep -q ImageNotFoundException <<< "$error"; then
+              echo "Cannot roll back: $PREVIOUS_DIGEST, which $FUNCTION_NAME ran before this run, is no longer in the registry."
+            else
+              echo "$error"
+            fi
+            exit 1
+          fi
+          image="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-2.amazonaws.com/$ECR_REPOSITORY@$PREVIOUS_DIGEST"
+          aws lambda update-function-code --function-name "$FUNCTION_NAME" --image-uri "$image" > /dev/null
+          if ! aws lambda wait function-updated --function-name "$FUNCTION_NAME"; then
+            aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+              --query '[LastUpdateStatus, LastUpdateStatusReason]' --output text
+            exit 1
+          fi
+          config=$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+            --query '{sha: CodeSha256, status: LastUpdateStatus, reason: LastUpdateStatusReason}' --output json)
+          sha=$(jq -r .sha <<< "$config")
+          status=$(jq -r .status <<< "$config")
+          if [ "sha256:$sha" != "$PREVIOUS_DIGEST" ]; then
+            echo "The function runs sha256:$sha, not the previous $PREVIOUS_DIGEST."
+            exit 1
+          fi
+          if [ "$status" != "Successful" ]; then
+            echo "The last update is $status: $(jq -r .reason <<< "$config")"
+            exit 1
           fi
           {
-            echo "### Smoke test"
+            echo "### Rollback"
             echo
-            echo "| Request | Status | Tests passed |"
-            echo "| --- | --- | --- |"
-            jq -r '.[0].results[] | (.testResults // []) as $t
-              | "| \(.name) | \(.response.status // .error // "no response") | \([$t[] | select(.status == "pass")] | length)/\($t | length) |"' "$report"
-            echo
-            jq -r '.[0].summary | "\(.passedRequests) of \(.totalRequests) requests passed, \(.passedTests)/\(.totalTests) tests."' "$report"
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Removed commit | \`$GITHUB_SHA\` |"
+            echo "| Removed digest | \`$IMAGE_DIGEST\` |"
+            echo "| Restored commit | \`$PREVIOUS_COMMIT\` |"
+            echo "| Restored digest | \`$PREVIOUS_DIGEST\` |"
+            echo "| Function | \`$FUNCTION_NAME\` |"
+            echo "| Status | $status |"
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "Rolled back $FUNCTION_NAME from $IMAGE_DIGEST to $PREVIOUS_DIGEST from $PREVIOUS_COMMIT."
+
+      - name: Smoke test after rollback
+        if: failure() && steps.rollback.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          if ! docker run --rm \
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+            -v "$PWD/collections/bruno:/collection" -v "$RUNNER_TEMP:/reports" -w /collection \
+            node:24-slim npx -y @usebruno/cli@4.4.0 run --env cloud --bail \
+            --reporter-json /reports/smoke-after-rollback.json --reporter-skip-all-headers; then
+            echo "Rolling back did not fix PROD: the restored image fails its smoke test too, so the cause is outside the image, such as the entry point."
+            exit 1
+          fi
+
+      - name: Record smoke tests
+        if: always() && steps.head.outputs.current == 'true'
+        run: |
+          for run in "smoke:Smoke test" "smoke-after-rollback:Smoke test after rollback"; do
+            report="$RUNNER_TEMP/${run%%:*}.json"
+            title="${run#*:}"
+            if [ ! -f "$report" ]; then
+              echo "No report for $title."
+              continue
+            fi
+            {
+              echo "### $title"
+              echo
+              echo "| Request | Status | Tests passed |"
+              echo "| --- | --- | --- |"
+              jq -r '.[0].results[] | (.testResults // []) as $t
+                | "| \(.name) | \(.response.status // .error // "no response") | \([$t[] | select(.status == "pass")] | length)/\($t | length) |"' "$report"
+              echo
+              jq -r '.[0].summary | "\(.passedRequests) of \(.totalRequests) requests passed, \(.passedTests)/\(.totalTests) tests."' "$report"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
