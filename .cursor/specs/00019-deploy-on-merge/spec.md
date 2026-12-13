@@ -76,7 +76,10 @@ Apply from the Mac before pushing: the plan adds `deploy-platform-api` and repla
   - Format and both validates pass. The plan added `deploy-platform-api` and replaced the lifecycle policy (2 to add, 1 to destroy) and left the function unchanged, although the newest image is now `bc61229`. The apply was not denied, and the next plan reports `No changes`. AWS shows the two rules and the role's two inline policies, nothing attached. The simulator against the real role, with no input policy, gives the same results; `ecr:PutImage` stays allowed, and `ecr:BatchDeleteImage` and `s3:ListAllMyBuckets` stay denied
   - From the Mac, the Check function exists commands print the missing function message and exit 1 for `corporate-ai-platform-api-missing`, and pass for the real function. `update-function-code --dry-run` with `bc61229`'s image URI by digest was accepted, and the function stayed on `91213e28...`
   - `actionlint` 1.7.7, with shellcheck, passes on `ci.yml`. Ruff, Pyright, and the 17 tests pass. No changed file contains the account ID. The README's commit lookup prints `620cef9ee05589185c6159508d09dc8efbf2e00f`
-  - Still to run after the commit: the first automatic deploy, the two quick pushes and the re-run, the plan, the signed request and Bruno against the cloud, and the expiry preview
+- Results on 2026-12-12, after the commit:
+  - First automatic deploy: `de23270`'s push run (49054081970) passed all five jobs in about 2 minutes. `deploy` logged `de2327031f9c92dfabcfcaae85c631dddf2ab1a1 is the head of main.`, `The function corporate-ai-platform-api exists.`, `Lambda finished updating corporate-ai-platform-api to sha256:80a7b580...`, and `corporate-ai-platform-api runs sha256:80a7b580... from de23270...`. The pipeline role's `deploy-platform-api` was enough: nothing was denied. The deploy log holds no account ID
+  - `describe-images` for `de23270` gives `sha256:80a7b5802db48c350c71e24b0a1eba2d740a7c06cb815e41eaf84ec796df1799`, and the function shows that `CodeSha256`, `Successful`, `Active`, 512 MB, and 35 s. The README's commit lookup prints `de2327031f9c92dfabcfcaae85c631dddf2ab1a1`. A plan from the Mac reports `No changes`
+  - A signed `GET /health` returns `200` and `{"status":"ok"}` in 3.2 s, a cold start on the new image
 
 ## Files
 
