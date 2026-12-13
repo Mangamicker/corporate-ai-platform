@@ -73,6 +73,11 @@ Apply from the Mac before pushing: the plan adds `call-platform-api`, updates th
   - From the Mac with no credentials, the Smoke test PROD command printed `get-health (403 Forbidden)`, `✕ status is 200 expected 403 to equal 200`, and `Bail: Stopping run, test failure in "Get health". Remaining 5 request(s) skipped.`, then `6 (1 Failed, 5 Skipped (Bail))`, `0/2`, and exited 1. The Record smoke test commands on its report wrote a table with `Get health`, `403`, `0/2`, and the other five as `skipped`, then `0 of 6 requests passed, 0/2 tests.` The report holds no header, signature, or key
   - Removal plans, read-only: the entry point alone now destroys 13 resources, and the whole deployment 18, both including `call-platform-api`; `AGENTS.md` and the README give the new counts
   - `actionlint` 1.7.7, with shellcheck, passes on `ci.yml`. Ruff, Pyright, and the 17 tests pass. No changed file contains the account ID
+- Results on 2026-12-12, after the commit:
+  - First smoke test: `b8598c8`'s push run (49059954165) passed all five jobs in about 2 minutes. `deploy` logged `b8598c8... is the head of main.`, switched the function to `sha256:032efbea...`, and confirmed `CodeSha256` and `Successful` at 03:09:31 UTC. The pipeline role's `call-platform-api` and the resource policy let it through: no request was refused
+  - Smoke test PROD, 56 s for the whole job, most of it pulling `node:24-slim` and the Bruno CLI: `get-health (200 OK)` in 3465 ms, the cold start, then `retrieve (501)` and the four `422` validation requests in 178 to 286 ms each. `6 (6 Passed)`, `12/12`, 5.3 s. Record smoke test passed and found the report, so the summary got its table
+  - The function's logs for those seconds show Uvicorn starting and LWA's readiness `GET /health` from `127.0.0.1`, then the six requests arriving through API Gateway with matching statuses, one `REPORT` each
+  - The deploy log holds no account ID and nothing shaped like an access key. A plan from the Mac reports `No changes`
 
 ## Files
 
