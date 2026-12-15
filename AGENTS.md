@@ -32,7 +32,7 @@ corporate-ai-platform/
     ecr.tf            ECR repository `corporate-ai-platform`: immutable tags, AES256, scan on push off, `prevent_destroy`; lifecycle policy: untagged expire after 1 day, keep the newest `prod-` tagged image, keep the 9 most recent
     lambda.tf         PROD function `corporate-ai-platform-api`: image by digest, set by CI's `deploy` job (Terraform ignores `image_uri` and uses the newest image only when it creates the function), 512 MB, x86_64, 35 s; role `corporate-ai-platform-api-lambda` with only `write-own-logs`; log group kept 30 days; repository policy letting Lambda pull for this function only
     api_gateway.tf    PROD entry point: Regional REST API `corporate-ai-platform-api`, `ANY /` and `ANY /{proxy+}` with `AWS_IAM`, Lambda proxy integrations in `STREAM` mode, stage `prod` with a 5/s, burst 5 target; resource policy denying every principal but `AccountFullAccessRole` and the pipeline role; Lambda permissions for the `prod` stage and the console's `test-invoke-stage`
-    budgets.tf        Budget `account-monthly-cost`: $10 a month for the whole account, before credits and refunds, email alerts at 50% and 100% actual and 100% forecast, `prevent_destroy`
+    budgets.tf        Budget `account-monthly-cost`: $11 a month for the whole account, before credits and refunds, email alerts at 50% and 100% actual and 100% forecast, `prevent_destroy`
     outputs.tf        `github_actions_role_arn`, copied into the `AWS_ROLE_ARN` repository secret; `platform_api_url`, the PROD address
     versions.tf       Terraform `~> 1.17` and AWS provider `~> 6.75`
     providers.tf      `aws` provider, region from `var.aws_region`
@@ -114,7 +114,7 @@ The `CI` workflow signs in to AWS through GitHub OIDC, never with access keys. T
 
 ### AWS budget
 
-`budgets.tf` defines `account-monthly-cost`, the account's only budget. Its amount is the sum of the approved monthly ceilings, today $10 from ADR 0001. It counts spend before credits and refunds, because the free plan credits would otherwise show $0. It emails the addresses in `alerts.auto.tfvars` when actual spend passes 50% and 100%, and when the forecast passes 100%. Budgets and email alerts are free; budgets with actions and budget reports are not, and are not used.
+`budgets.tf` defines `account-monthly-cost`, the account's only budget. Its amount is the sum of the approved monthly ceilings, today $11: $10 from ADR 0001 and $1 from `corporate-ai-sdk`'s ADR 0001 for its package registry. It counts spend before credits and refunds, because the free plan credits would otherwise show $0. It emails the addresses in `alerts.auto.tfvars` when actual spend passes 50% and 100%, and when the forecast passes 100%. Budgets and email alerts are free; budgets with actions and budget reports are not, and are not used.
 
 | Purpose | Command |
 | --- | --- |
@@ -310,4 +310,5 @@ In the Bruno desktop app (4.x), with the server running:
   00019-deploy-on-merge/spec.md     AI-00019, roadmap 01.14
   00020-prod-smoke-tests/spec.md    AI-00020, roadmap 01.15
   00021-rollback-on-failure/spec.md   AI-00021, roadmap 01.16
+  00022-budget-includes-sdk-registry/spec.md   AI-00025, roadmap 01B.11
 ```

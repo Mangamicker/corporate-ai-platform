@@ -2,8 +2,8 @@ resource "aws_budgets_budget" "account_monthly" {
   name        = "account-monthly-cost"
   budget_type = "COST"
   time_unit   = "MONTHLY"
-  # Sum of the approved monthly ceilings: ADR 0001 ($10). Raise it with each new approval.
-  limit_amount = "10"
+  # Sum of the approved monthly ceilings: ADR 0001 ($10) and corporate-ai-sdk ADR 0001 ($1). Raise it with each new approval.
+  limit_amount = "11"
   limit_unit   = "USD"
   metrics      = ["UnblendedCost"]
 

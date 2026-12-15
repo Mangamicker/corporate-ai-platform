@@ -476,7 +476,7 @@ It destroys the API with its stage, methods, and resource policy, the function's
 
 ## Budget alerts
 
-The AWS account has one monthly budget, `account-monthly-cost`, defined in `infrastructure/terraform/budgets.tf`. It is $10, the monthly ceiling approved in [ADR 0001](docs/adr/0001-platform-compute-and-networking.md), and it counts spend before credits and refunds, so the free plan credits do not hide anything. AWS emails an alert when the month's actual spend passes $5 and $10, and when its forecast for the month passes $10. Budgets and email alerts cost nothing.
+The AWS account has one monthly budget, `account-monthly-cost`, defined in `infrastructure/terraform/budgets.tf`. It is $11, the sum of the approved monthly ceilings: $10 for the API in [ADR 0001](docs/adr/0001-platform-compute-and-networking.md) and $1 for the SDK's package registry in [`corporate-ai-sdk`'s ADR 0001](https://github.com/Mangamicker/corporate-ai-sdk/blob/main/docs/adr/0001-sdk-package-registry.md). It counts spend before credits and refunds, so the free plan credits do not hide anything. AWS emails an alert when the month's actual spend passes $5.50 and $11, and when its forecast for the month passes $11. Budgets and email alerts cost nothing.
 
 The addresses are personal data and this repository is public, so they live only in a local file that Git ignores. Create it once on your Mac, from the repository root, before any plan or apply:
 
